@@ -1,0 +1,33 @@
+@AnomalyGuard.Api_HostAddress = http://localhost:5261
+# Seeded in Development by DevelopmentDatabaseInitializer.
+@TenantA = 33333333-3333-4333-8333-333333333333
+@AccountA = 55555555-5555-4555-8555-555555555555
+@TenantB = 33333333-3333-4333-8333-3333333333bb
+
+GET {{AnomalyGuard.Api_HostAddress}}/openapi/v1.json
+Accept: application/json
+
+###
+# @name createTransaction
+POST {{AnomalyGuard.Api_HostAddress}}/transactions
+Content-Type: application/json
+X-Tenant-Id: {{TenantA}}
+
+{
+  "accountId": "{{AccountA}}",
+  "externalTransactionId": "ext-{{$randomInt 1 1000000}}",
+  "amount": 5400.00,
+  "currency": "PLN",
+  "merchantId": "merchant-17",
+  "merchantCategory": "electronics",
+  "occurredAt": "{{$datetime iso8601}}"
+}
+
+###
+GET {{AnomalyGuard.Api_HostAddress}}/transactions/{{createTransaction.response.body.transactionId}}
+X-Tenant-Id: {{TenantA}}
+
+###
+# Another tenant must get 404 for the same transaction.
+GET {{AnomalyGuard.Api_HostAddress}}/transactions/{{createTransaction.response.body.transactionId}}
+X-Tenant-Id: {{TenantB}}
