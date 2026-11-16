@@ -1,63 +1,42 @@
 # AnomalyGuard
 
-Demo do prezentacji o [Dapr](https://dapr.io): serwis .NET rejestruje transakcje kont i zleca ich analizę pod kątem nietypowych zachowań. Celem projektu jest pokazanie, co zapewnia Dapr, a co nadal musi zrobić aplikacja.
+A demo for a talk about [Dapr](https://dapr.io): a .NET service registers account transactions and requests an analysis of each one for unusual behaviour. The goal is to show what Dapr provides and what the application still has to do itself. It is a simulation and does not detect real fraud.
 
-To symulacja na potrzeby prezentacji. Nie wykrywa prawdziwych oszustw.
+## Status
 
-## Stan projektu
-
-| Część | Stan |
+| Part | Status |
 |---|---|
-| API .NET: zapis i odczyt transakcji w PostgreSQL | działa |
-| Tabele profili zachowań i wyników analizy | gotowe, jeszcze nieużywane przez API |
-| Dapr Pub/Sub (zlecenie analizy i odbiór wyniku) | planowane |
-| Worker w Pythonie ze scoringiem | planowane |
-| Dapr Service Invocation (synchroniczny podgląd analizy) | planowane |
+| .NET API storing transactions in PostgreSQL | working |
+| Dapr Pub/Sub: analysis request and result | planned |
+| Python worker with scoring | planned |
+| Dapr Service Invocation: synchronous preview | planned |
 
-## Wymagania
+## Running
 
-- Docker z Docker Compose
-- .NET SDK 10 (do uruchamiania API poza kontenerem i do testów)
-
-## Uruchomienie
-
-Całość w kontenerach (API i baza):
+Needs Docker and the .NET 10 SDK.
 
 ```bash
+# API and database in containers
 docker compose -f infrastructure/compose.yaml up -d --build
-```
 
-Albo sama baza w kontenerze, a API lokalnie:
-
-```bash
+# or only the database, with the API run locally
 docker compose -f infrastructure/compose.yaml up -d postgres
 dotnet run --project src/AnomalyGuard.Api --launch-profile http
 ```
 
-W obu wariantach API działa pod `http://localhost:5261`, więc nie da się ich uruchomić jednocześnie. PostgreSQL jest dostępny z hosta na porcie `5433` (użytkownik i hasło: `postgres`).
+The API listens on `http://localhost:5261` in both cases, so run only one of them. PostgreSQL is on host port `5433` (user and password `postgres`). In the `Development` environment the API applies migrations and inserts demo data at startup.
 
-Przy starcie w środowisku `Development` API samo nakłada migracje i dodaje dane demo.
+API reference: <http://localhost:5261/swagger>.
 
-## API
+## Try it
 
-Interaktywna dokumentacja: <http://localhost:5261/swagger> (dokument OpenAPI: `/openapi/v1.json`).
-
-| Metoda | Ścieżka | Opis |
-|---|---|---|
-| `POST` | `/transactions` | Rejestruje transakcję na aktywnym koncie tenanta |
-| `GET` | `/transactions/{transactionId}` | Zwraca transakcję razem z kontekstem |
-
-Każde żądanie musi mieć nagłówek `X-Tenant-Id`. Konto lub transakcja innego tenanta dają `404`.
-
-Dane demo:
+Every request needs an `X-Tenant-Id` header; another tenant's data returns `404`. Demo data:
 
 | | Tenant A | Tenant B |
 |---|---|---|
 | `X-Tenant-Id` | `33333333-3333-4333-8333-333333333333` | `33333333-3333-4333-8333-3333333333bb` |
 | `accountId` | `55555555-5555-4555-8555-555555555555` | `55555555-5555-4555-8555-5555555555bb` |
-| Profil zachowań | jest (`77777777-7777-4777-8777-777777777777`) | brak (cold start) |
-
-Przykład:
+| Behavioral profile | yes | none (cold start) |
 
 ```bash
 curl -i -X POST http://localhost:5261/transactions \
@@ -69,55 +48,28 @@ curl -i -X POST http://localhost:5261/transactions \
     "amount": 5400.00,
     "currency": "PLN",
     "merchantId": "merchant-17",
-    "merchantCategory": "electronics",
     "occurredAt": "2026-11-16T10:00:00Z"
   }'
 ```
 
-Odpowiedź `201` zawiera `transactionId` i nagłówek `Location`. Gotowe żądania są też w pliku `src/AnomalyGuard.Api/AnomalyGuard.Api.http`.
+The `Location` header of the `201` response points to `GET /transactions/{id}`.
 
-### Kwoty transakcji
+## Design notes
 
-Kwota transakcji ma typ `decimal` w C# i `numeric(18,2)` w PostgreSQL. Dozwolony zakres to `0.01–9999999999999999.99`; kwota musi być dokładnie wyrażalna z dwoma miejscami po przecinku. Przykładowo `1.2300` jest poprawne, a `1.234` zwraca HTTP `400`. API nie zaokrągla danych klienta. To przyjęta dla tego demo polityka precyzji kwot transakcji: jest taka sama dla każdej waluty, więc waluty z trzema miejscami po przecinku (np. KWD) nie są obsługiwane w pełnej precyzji.
+- **Context snapshot.** A transaction is stored with a snapshot of the account's earlier history (counts over 5 minutes, 1 hour and 24 hours, amount spent that UTC day in the same currency, time since the last transaction, whether the merchant is new). It is calculated once, never changes, and is meant as the model's input.
+- **Amounts** are never rounded: at most two decimal places for every currency, so `1.234` returns `400`. The `TransactionAmountTwoDecimalPlaces` migration refuses to run, and so stops the API at startup, if existing rows would need rounding.
+- **Concurrency.** Registrations for one account run one at a time (a database transaction locking the account row), so each context includes everything registered before it.
 
-Wyjątek: liczba zapisana z więcej niż 28 cyframi znaczącymi nie mieści się w typie `decimal` i jest zaokrąglana już przy odczycie JSON-a, zanim trafi do walidacji.
+## Known limitations
 
-Migracja `TransactionAmountTwoDecimalPlaces` sprawdza istniejące dane przed zmianą kolumny. Jeśli znajdzie kwoty niedodatnie lub wymagające zaokrąglenia, przerywa się bez zmiany danych. W środowisku Development zatrzyma to także start API, które automatycznie uruchamia migracje. Takie historyczne rekordy wymagają jawnego rozstrzygnięcia przed ponowieniem migracji; aplikacja nie koryguje ich automatycznie.
+- The tenant comes from a plain header that any client can set: a demo simplification, not security.
+- A transaction arriving late with an earlier `occurredAt` does not change contexts already stored. One with an identical `occurredAt` is not part of the history.
+- Amounts in different currencies are not converted or summed.
 
-### Kontekst transakcji
-
-Przy rejestracji API zapisuje razem z transakcją migawkę wcześniejszej historii konta: liczbę transakcji z ostatnich 5 minut, godziny i 24 godzin, sumę wydatków z bieżącej doby w tej samej walucie, czas od poprzedniej transakcji i informację, czy sprzedawca jest nowy. Migawka jest liczona raz i nie zmienia się później; ma być wejściem dla modelu.
-
-## Testy
+## Tests
 
 ```bash
 dotnet test
 ```
 
-Testy integracyjne uruchamiają prawdziwe API na jednorazowym PostgreSQL w kontenerze (Testcontainers), więc wymagają działającego Dockera, ale nie wymagają uruchomionego `compose`.
-
-## Struktura
-
-```text
-src/AnomalyGuard.Api/
-  Domain/           encje i reguły biznesowe, bez zależności od EF Core i Dapr
-  Application/      przypadki użycia i porty (interfejsy) do infrastruktury
-  Infrastructure/   EF Core, mapowania, migracje, repozytoria
-  Presentation/     endpointy Minimal API
-tests/              testy integracyjne
-infrastructure/     Docker Compose
-```
-
-Migracje tworzy się narzędziem zapisanym w repozytorium:
-
-```bash
-dotnet tool restore
-dotnet ef migrations add <Nazwa> --project src/AnomalyGuard.Api -o Infrastructure/Persistence/Migrations
-```
-
-## Znane ograniczenia
-
-- **Tenant z nagłówka.** `X-Tenant-Id` może ustawić każdy klient. To uproszczenie na demo, nie mechanizm bezpieczeństwa.
-- **Kolejność napływu.** Rejestracje dla jednego konta są szeregowane (transakcja z blokadą konta), więc każda widzi wszystkie wcześniej zarejestrowane. Transakcja, która dotrze później z wcześniejszym `occurredAt`, nie zmienia jednak kontekstów już zapisanych.
-- **Czas.** Do historii liczą się tylko transakcje ściśle wcześniejsze; transakcja z identycznym `occurredAt` nie jest jej częścią. „Bieżąca doba” to doba UTC.
-- **Waluty.** Kwoty w różnych walutach nie są przeliczane ani sumowane.
+Integration tests run the real API against throwaway PostgreSQL containers (Testcontainers), so they need Docker but not the compose stack.
