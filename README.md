@@ -76,6 +76,14 @@ curl -i -X POST http://localhost:5261/transactions \
 
 Odpowiedź `201` zawiera `transactionId` i nagłówek `Location`. Gotowe żądania są też w pliku `src/AnomalyGuard.Api/AnomalyGuard.Api.http`.
 
+### Kwoty transakcji
+
+Kwota transakcji ma typ `decimal` w C# i `numeric(18,2)` w PostgreSQL. Dozwolony zakres to `0.01–9999999999999999.99`; kwota musi być dokładnie wyrażalna z dwoma miejscami po przecinku. Przykładowo `1.2300` jest poprawne, a `1.234` zwraca HTTP `400`. API nie zaokrągla danych klienta. To przyjęta dla tego demo polityka precyzji kwot transakcji: jest taka sama dla każdej waluty, więc waluty z trzema miejscami po przecinku (np. KWD) nie są obsługiwane w pełnej precyzji.
+
+Wyjątek: liczba zapisana z więcej niż 28 cyframi znaczącymi nie mieści się w typie `decimal` i jest zaokrąglana już przy odczycie JSON-a, zanim trafi do walidacji.
+
+Migracja `TransactionAmountTwoDecimalPlaces` sprawdza istniejące dane przed zmianą kolumny. Jeśli znajdzie kwoty niedodatnie lub wymagające zaokrąglenia, przerywa się bez zmiany danych. W środowisku Development zatrzyma to także start API, które automatycznie uruchamia migracje. Takie historyczne rekordy wymagają jawnego rozstrzygnięcia przed ponowieniem migracji; aplikacja nie koryguje ich automatycznie.
+
 ### Kontekst transakcji
 
 Przy rejestracji API zapisuje razem z transakcją migawkę wcześniejszej historii konta: liczbę transakcji z ostatnich 5 minut, godziny i 24 godzin, sumę wydatków z bieżącej doby w tej samej walucie, czas od poprzedniej transakcji i informację, czy sprzedawca jest nowy. Migawka jest liczona raz i nie zmienia się później; ma być wejściem dla modelu.
@@ -110,6 +118,6 @@ dotnet ef migrations add <Nazwa> --project src/AnomalyGuard.Api -o Infrastructur
 ## Znane ograniczenia
 
 - **Tenant z nagłówka.** `X-Tenant-Id` może ustawić każdy klient. To uproszczenie na demo, nie mechanizm bezpieczeństwa.
-- **Współbieżność.** Dwa równoległe żądania dla tego samego konta mogą policzyć kontekst, nie widząc się nawzajem.
+- **Kolejność napływu.** Rejestracje dla jednego konta są szeregowane (transakcja z blokadą konta), więc każda widzi wszystkie wcześniej zarejestrowane. Transakcja, która dotrze później z wcześniejszym `occurredAt`, nie zmienia jednak kontekstów już zapisanych.
 - **Czas.** Do historii liczą się tylko transakcje ściśle wcześniejsze; transakcja z identycznym `occurredAt` nie jest jej częścią. „Bieżąca doba” to doba UTC.
 - **Waluty.** Kwoty w różnych walutach nie są przeliczane ani sumowane.

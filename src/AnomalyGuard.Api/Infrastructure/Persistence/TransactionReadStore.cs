@@ -19,18 +19,6 @@ public sealed class TransactionReadStore(AnomalyGuardDbContext dbContext) : ITra
 
         var found = await query.FirstOrDefaultAsync(cancellationToken);
 
-        return found is null
-            ? null
-            : new TransactionDto(
-                found.Id,
-                found.AccountId,
-                found.ExternalTransactionId,
-                found.Amount,
-                found.Currency,
-                found.MerchantId,
-                found.MerchantCategory,
-                found.OccurredAt,
-                found.ReceivedAt,
-                TransactionContextDto.From(found.Context));
+        return found is null ? null : TransactionDto.From(found);
     }
 }

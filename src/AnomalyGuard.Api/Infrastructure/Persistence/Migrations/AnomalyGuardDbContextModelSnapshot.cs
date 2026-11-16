@@ -240,8 +240,8 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .HasColumnName("account_id");
 
                     b.Property<decimal>("Amount")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
                         .HasColumnName("amount");
 
                     b.Property<string>("Currency")
@@ -320,7 +320,10 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .IsDescending(false, true, true)
                         .HasDatabaseName("ix_transactions_account_id_occurred_at_id");
 
-                    b.ToTable("transactions", (string)null);
+                    b.ToTable("transactions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_transactions_amount_range", "amount > 0 AND amount <= 9999999999999999.99");
+                        });
                 });
 
             modelBuilder.Entity("AnomalyGuard.Api.Domain.Accounts.Account", b =>

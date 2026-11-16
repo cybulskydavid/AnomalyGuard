@@ -5,20 +5,13 @@ using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace AnomalyGuard.Api.Presentation.Endpoints.Transactions;
 
-/// <summary>JSON body of POST /transactions. Strings are nullable so missing fields reach domain validation instead of failing binding.</summary>
-public sealed record CreateTransactionRequest(
-    Guid AccountId,
-    string? ExternalTransactionId,
-    decimal Amount,
-    string? Currency,
-    string? MerchantId,
-    string? MerchantCategory,
-    DateTimeOffset OccurredAt);
-
 /// <summary>JSON body returned with 201 Created.</summary>
 public sealed record CreateTransactionResponse(Guid TransactionId);
 
-/// <summary>HTTP adapter for transactions: reads the tenant, calls the application layer and maps its result to a status code.</summary>
+/// <summary>
+/// HTTP adapter for transactions: reads the tenant, calls the application layer and maps its result
+/// to a status code.
+/// </summary>
 public static class TransactionEndpoints
 {
     private const string GetTransactionRoute = "GetTransaction";
@@ -55,7 +48,7 @@ public static class TransactionEndpoints
     }
 
     private static async Task<Results<CreatedAtRoute<CreateTransactionResponse>, ProblemHttpResult>> CreateAsync(
-        CreateTransactionRequest request,
+        CreateTransactionCommand command,
         HttpContext httpContext,
         CreateTransactionHandler handler,
         CancellationToken cancellationToken)
@@ -63,17 +56,7 @@ public static class TransactionEndpoints
         if (!httpContext.TryGetTenantId(out var tenantId))
             return MissingTenant();
 
-        var command = new CreateTransactionCommand(
-            tenantId,
-            request.AccountId,
-            request.ExternalTransactionId ?? string.Empty,
-            request.Amount,
-            request.Currency ?? string.Empty,
-            request.MerchantId ?? string.Empty,
-            request.MerchantCategory,
-            request.OccurredAt);
-
-        var result = await handler.HandleAsync(command, cancellationToken);
+        var result = await handler.HandleAsync(tenantId, command, cancellationToken);
 
         return result switch
         {

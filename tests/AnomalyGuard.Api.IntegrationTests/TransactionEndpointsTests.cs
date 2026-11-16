@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,6 +28,18 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
             occurredAt
         };
 
+    private static StringContent RequestWithRawAmount(Guid accountId, string amountJson) => new(
+        $$"""
+        {
+            "accountId": "{{accountId}}",
+            "externalTransactionId": "{{Guid.NewGuid()}}",
+            "amount": {{amountJson}},
+            "currency": "PLN",
+            "merchantId": "merchant-1",
+            "occurredAt": "{{Noon:O}}"
+        }
+        """, Encoding.UTF8, "application/json");
+
     private static async Task<Guid> PostOkAsync(HttpClient client, object request)
     {
         var response = await client.PostAsJsonAsync("/transactions", request);
@@ -37,6 +51,25 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
 
     private Task<int> CountTransactionsAsync(Guid accountId) =>
         factory.WithDbContextAsync(db => db.Transactions.CountAsync(t => t.AccountId == accountId));
+
+    public static TheoryData<decimal> AmountsOutsideTheStorageContract => new()
+    {
+        0.001m,
+        0.00001m,
+        1.234m,
+        1.23456m,
+        10000000000000000m,
+        decimal.MaxValue
+    };
+
+    public static TheoryData<decimal> AmountsWithinTheStorageContract => new()
+    {
+        0.01m,
+        1.23m,
+        1.2300m,
+        9999999999999999.99m,
+        100000000000000m
+    };
 
     [Fact]
     public async Task Post_persists_transaction_and_get_returns_it_with_context()
@@ -138,6 +171,65 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
     }
 
     [Fact]
+    public async Task Context_preserves_the_exact_sum_of_fractional_amounts()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var client = factory.CreateClientFor(tenantId);
+
+        await PostOkAsync(client, Request(accountId, Noon.AddMinutes(-2), amount: 0.10m));
+        await PostOkAsync(client, Request(accountId, Noon.AddMinutes(-1), amount: 0.20m));
+        var transactionId = await PostOkAsync(client, Request(accountId, Noon, amount: 0.01m));
+
+        var body = await client.GetFromJsonAsync<JsonElement>($"/transactions/{transactionId}");
+
+        Assert.Equal(0.30m, body.GetProperty("context").GetProperty("amountSpentTodaySameCurrency").GetDecimal());
+    }
+
+    [Fact]
+    public async Task Concurrent_registrations_on_one_account_see_each_other()
+    {
+        const int rounds = 5, parallel = 12;
+        for (var round = 0; round < rounds; round++)
+        {
+            var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+            var client = factory.CreateClientFor(tenantId);
+
+            var responses = await Task.WhenAll(Enumerable.Range(0, parallel).Select(i =>
+                client.PostAsJsonAsync("/transactions", Request(accountId, Noon.AddSeconds(i)))));
+
+            Assert.All(responses, response => Assert.Equal(HttpStatusCode.Created, response.StatusCode));
+
+            // Requests are registered one at a time in arrival order (ReceivedAt). Each context must count
+            // exactly the transactions that were registered before it and occurred earlier.
+            var stored = await factory.WithDbContextAsync(db => db.Transactions.AsNoTracking()
+                .Where(t => t.AccountId == accountId).ToListAsync());
+            Assert.Equal(parallel, stored.Count);
+            Assert.Equal(parallel, stored.Select(t => t.ReceivedAt).Distinct().Count());
+            foreach (var transaction in stored)
+            {
+                var visible = stored.Count(other =>
+                    other.ReceivedAt < transaction.ReceivedAt && other.OccurredAt < transaction.OccurredAt);
+                Assert.Equal(visible, transaction.Context.TransactionsLastHour);
+                Assert.Equal(visible == 0, transaction.Context.IsNewMerchant);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_duplicates_create_exactly_one_transaction()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var client = factory.CreateClientFor(tenantId);
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 6).Select(_ =>
+            client.PostAsJsonAsync("/transactions", Request(accountId, Noon, externalId: "same"))));
+
+        Assert.Equal(1, responses.Count(r => r.StatusCode == HttpStatusCode.Created));
+        Assert.Equal(5, responses.Count(r => r.StatusCode == HttpStatusCode.Conflict));
+        Assert.Equal(1, await CountTransactionsAsync(accountId));
+    }
+
+    [Fact]
     public async Task Duplicate_external_transaction_id_for_the_account_is_rejected()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
@@ -195,6 +287,96 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Theory]
+    [MemberData(nameof(AmountsOutsideTheStorageContract))]
+    public async Task Amount_outside_the_storage_contract_is_rejected_and_not_stored(decimal amount)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync(
+            "/transactions", Request(accountId, Noon, amount: amount));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Theory]
+    [MemberData(nameof(AmountsWithinTheStorageContract))]
+    public async Task Amount_within_the_storage_contract_round_trips_without_rounding(decimal amount)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var client = factory.CreateClientFor(tenantId);
+
+        var transactionId = await PostOkAsync(client, Request(accountId, Noon, amount: amount));
+        var body = await client.GetFromJsonAsync<JsonElement>($"/transactions/{transactionId}");
+
+        Assert.Equal(amount, body.GetProperty("amount").GetDecimal());
+        Assert.Equal(1, await CountTransactionsAsync(accountId));
+    }
+
+    [Fact]
+    public async Task Rejected_amount_tells_the_client_what_is_wrong()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync(
+            "/transactions", Request(accountId, Noon, amount: 1.234m));
+
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Invalid transaction.", problem.GetProperty("title").GetString());
+        Assert.Equal("Amount must have at most 2 decimal places.", problem.GetProperty("detail").GetString());
+    }
+
+    [Fact]
+    public async Task Amount_limit_in_the_error_message_does_not_depend_on_the_server_culture()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var previous = CultureInfo.DefaultThreadCurrentCulture;
+        CultureInfo.DefaultThreadCurrentCulture = new CultureInfo("pl-PL");
+        try
+        {
+            var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync(
+                "/transactions", Request(accountId, Noon, amount: 10000000000000000m));
+
+            var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+            Assert.Equal("Amount must not exceed 9999999999999999.99.", problem.GetProperty("detail").GetString());
+        }
+        finally
+        {
+            CultureInfo.DefaultThreadCurrentCulture = previous;
+        }
+    }
+
+    [Fact]
+    public async Task OpenApi_describes_the_request_amount_as_a_number()
+    {
+        var document = await factory.CreateClient().GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+
+        var amount = document.GetProperty("components").GetProperty("schemas")
+            .GetProperty("CreateTransactionCommand").GetProperty("properties").GetProperty("amount");
+        Assert.Contains("number", amount.GetProperty("type").ToString());
+    }
+
+    [Theory]
+    [InlineData("123e-2")]
+    [InlineData("1.2300e0")]
+    public async Task Amount_in_exponent_notation_round_trips_without_rounding(string amountJson)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var client = factory.CreateClientFor(tenantId);
+        using var request = RequestWithRawAmount(accountId, amountJson);
+
+        var response = await client.PostAsync("/transactions", request);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var transactionId = (await response.Content.ReadFromJsonAsync<JsonElement>())
+            .GetProperty("transactionId").GetGuid();
+        var body = await client.GetFromJsonAsync<JsonElement>($"/transactions/{transactionId}");
+
+        Assert.Equal(1.23m, body.GetProperty("amount").GetDecimal());
+        Assert.Equal(1, await CountTransactionsAsync(accountId));
     }
 
     [Fact]

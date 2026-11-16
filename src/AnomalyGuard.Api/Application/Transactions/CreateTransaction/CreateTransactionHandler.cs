@@ -5,7 +5,11 @@ using AnomalyGuard.Api.Domain.Transactions;
 
 namespace AnomalyGuard.Api.Application.Transactions.CreateTransaction;
 
-/// <summary>Registers a transaction: verifies account ownership, snapshots the preceding history into a context and inserts one immutable row.</summary>
+/// <summary>
+/// Registers a transaction: verifies account ownership, snapshots the preceding history into a context
+/// and inserts one immutable row. Every early return leaves the database transaction uncommitted,
+/// which rolls it back and releases the account.
+/// </summary>
 public sealed class CreateTransactionHandler(
     IAccountRepository accounts,
     ITransactionRepository transactions,
@@ -13,9 +17,14 @@ public sealed class CreateTransactionHandler(
     TimeProvider timeProvider)
 {
     public async Task<CreateTransactionResult> HandleAsync(
-        CreateTransactionCommand command, CancellationToken cancellationToken)
+        Guid tenantId, CreateTransactionCommand command, CancellationToken cancellationToken)
     {
-        var account = await accounts.GetForTenantAsync(command.AccountId, command.TenantId, cancellationToken);
+        // Registration reads the account's history and then writes a row that depends on it. The
+        // transaction and the account lock make that one step per account: concurrent requests for the
+        // same account run one after another, each seeing the transactions committed before it.
+        await using var dbTransaction = await unitOfWork.BeginTransactionAsync(cancellationToken);
+
+        var account = await accounts.LockForTenantAsync(command.AccountId, tenantId, cancellationToken);
         if (account is null)
             return new CreateTransactionResult.AccountNotFound();
 
@@ -23,22 +32,15 @@ public sealed class CreateTransactionHandler(
             return new CreateTransactionResult.AccountNotActive();
 
         var occurredAt = command.OccurredAt.ToUniversalTime();
+        // Taken while holding the lock, so ReceivedAt follows the order in which transactions were registered.
         var receivedAt = timeProvider.GetUtcNow();
 
-        // Known limitation: the history is read without locking the account, so two concurrent requests
-        // for the same account can both calculate their context without seeing each other.
-        var history = await transactions.GetPrecedingAsync(
-            account.Id, TransactionContext.HistoryStart(occurredAt), occurredAt, cancellationToken);
-        var lastOccurredAt = await transactions.GetLastOccurredAtAsync(account.Id, occurredAt, cancellationToken);
-        var merchantSeen = !string.IsNullOrWhiteSpace(command.MerchantId)
-            && await transactions.HasMerchantBeforeAsync(account.Id, command.MerchantId, occurredAt, cancellationToken);
+        var history = await transactions.GetHistoryBeforeAsync(
+            account.Id, occurredAt, command.MerchantId, cancellationToken);
 
         Transaction transaction;
         try
         {
-            var context = TransactionContext.Calculate(
-                occurredAt, command.Currency, history, lastOccurredAt, !merchantSeen, receivedAt);
-
             transaction = Transaction.Create(
                 account.Id,
                 command.ExternalTransactionId,
@@ -48,7 +50,7 @@ public sealed class CreateTransactionHandler(
                 command.MerchantCategory,
                 occurredAt,
                 receivedAt,
-                context);
+                TransactionContext.Calculate(occurredAt, command.Currency, history, receivedAt));
         }
         catch (DomainException ex)
         {
@@ -66,6 +68,8 @@ public sealed class CreateTransactionHandler(
             // The only unique constraint a new transaction can hit is (account_id, external_transaction_id).
             return new CreateTransactionResult.DuplicateExternalTransactionId();
         }
+
+        await dbTransaction.CommitAsync(cancellationToken);
 
         return new CreateTransactionResult.Created(transaction.Id);
     }

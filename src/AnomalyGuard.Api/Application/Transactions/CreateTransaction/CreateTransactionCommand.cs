@@ -1,12 +1,14 @@
 namespace AnomalyGuard.Api.Application.Transactions.CreateTransaction;
 
-/// <summary>Request to register a transaction on an account of the given tenant.</summary>
+/// <summary>
+/// Transaction to register; also the JSON body of POST /transactions. Text fields are nullable because
+/// a client may omit them - the domain then rejects the transaction with a message naming the field.
+/// </summary>
 public sealed record CreateTransactionCommand(
-    Guid TenantId,
     Guid AccountId,
-    string ExternalTransactionId,
+    string? ExternalTransactionId,
     decimal Amount,
-    string Currency,
-    string MerchantId,
+    string? Currency,
+    string? MerchantId,
     string? MerchantCategory,
     DateTimeOffset OccurredAt);

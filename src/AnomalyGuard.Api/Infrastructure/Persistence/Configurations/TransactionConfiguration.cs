@@ -1,3 +1,4 @@
+using System.Globalization;
 using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Shared;
 using AnomalyGuard.Api.Domain.Transactions;
@@ -14,7 +15,12 @@ internal sealed class TransactionConfiguration : IEntityTypeConfiguration<Transa
         builder.HasKey(t => t.Id);
         builder.Property(t => t.Id).ValueGeneratedNever();
         builder.Property(t => t.ExternalTransactionId).HasMaxLength(Guard.MaxTextLength);
-        builder.Property(t => t.Amount).HasPrecision(18, 4);
+        builder.Property(t => t.Amount).HasPrecision(18, Transaction.AmountDecimalPlaces);
+
+        // Second line of defence behind the domain check, for rows written without the application.
+        var maxAmount = Transaction.MaxAmount.ToString(CultureInfo.InvariantCulture);
+        builder.ToTable(table => table.HasCheckConstraint(
+            "ck_transactions_amount_range", $"amount > 0 AND amount <= {maxAmount}"));
         builder.Property(t => t.Currency).HasMaxLength(3).IsFixedLength();
         builder.Property(t => t.MerchantId).HasMaxLength(Guard.MaxTextLength);
         builder.Property(t => t.MerchantCategory).HasMaxLength(Guard.MaxTextLength);

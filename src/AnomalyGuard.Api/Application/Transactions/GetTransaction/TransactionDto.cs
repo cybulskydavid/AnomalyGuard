@@ -13,7 +13,20 @@ public sealed record TransactionDto(
     string? MerchantCategory,
     DateTimeOffset OccurredAt,
     DateTimeOffset ReceivedAt,
-    TransactionContextDto Context);
+    TransactionContextDto Context)
+{
+    public static TransactionDto From(Transaction transaction) => new(
+        transaction.Id,
+        transaction.AccountId,
+        transaction.ExternalTransactionId,
+        transaction.Amount,
+        transaction.Currency,
+        transaction.MerchantId,
+        transaction.MerchantCategory,
+        transaction.OccurredAt,
+        transaction.ReceivedAt,
+        TransactionContextDto.From(transaction.Context));
+}
 
 /// <summary>
 /// Context snapshot as exposed to API clients. Kept separate from the domain value object, so renaming

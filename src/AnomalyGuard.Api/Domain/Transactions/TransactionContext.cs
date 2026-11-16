@@ -16,7 +16,7 @@ public sealed record TransactionContext
     /// <summary>Version of this set of fields; raise it whenever a field is added, removed or redefined.</summary>
     public const int CurrentSchemaVersion = 1;
 
-    /// <summary>Longest window the context looks back; the caller must supply at least this much history.</summary>
+    /// <summary>Longest window the context looks back.</summary>
     public static readonly TimeSpan HistoryWindow = TimeSpan.FromHours(24);
 
     /// <summary>
@@ -52,29 +52,21 @@ public sealed record TransactionContext
     /// <summary>Calculates the snapshot for a transaction occurring at <paramref name="occurredAt"/>.</summary>
     /// <param name="occurredAt">Time of the transaction being registered.</param>
     /// <param name="currency">Currency of the transaction being registered.</param>
-    /// <param name="history">
-    /// Earlier transactions of the account covering at least <see cref="HistoryWindow"/>; entries at or
-    /// after <paramref name="occurredAt"/> are ignored.
-    /// </param>
-    /// <param name="lastTransactionAt">Time of the previous transaction, which may be older than the window; null if none.</param>
-    /// <param name="isNewMerchant">Whether the whole earlier history lacks this merchant.</param>
+    /// <param name="history">The account's history; entries at or after <paramref name="occurredAt"/> are ignored.</param>
     /// <param name="calculatedAt">Time the snapshot is taken.</param>
-    /// <exception cref="DomainException">The inputs contradict each other.</exception>
+    /// <exception cref="DomainException">The history contradicts itself.</exception>
     public static TransactionContext Calculate(
-        DateTimeOffset occurredAt,
-        string currency,
-        IReadOnlyCollection<PrecedingTransaction> history,
-        DateTimeOffset? lastTransactionAt,
-        bool isNewMerchant,
-        DateTimeOffset calculatedAt)
+        DateTimeOffset occurredAt, string? currency, AccountHistory history, DateTimeOffset calculatedAt)
     {
-        if (lastTransactionAt >= occurredAt)
+        var preceding = history.Recent.Where(t => t.OccurredAt < occurredAt).ToList();
+        var last = history.LastTransactionAt;
+
+        if (last >= occurredAt)
             throw new DomainException("Last transaction must precede the transaction being registered.");
 
-        if (lastTransactionAt is null && (!isNewMerchant || history.Any(t => t.OccurredAt < occurredAt)))
+        if (last is null && (history.MerchantSeen || preceding.Count > 0))
             throw new DomainException("An account without a previous transaction cannot have history.");
 
-        var preceding = history.Where(t => t.OccurredAt < occurredAt).ToList();
         var startOfDay = new DateTimeOffset(occurredAt.UtcDateTime.Date, TimeSpan.Zero);
 
         return new TransactionContext
@@ -86,10 +78,8 @@ public sealed record TransactionContext
             AmountSpentTodaySameCurrency = preceding
                 .Where(t => t.OccurredAt >= startOfDay && t.Currency == currency)
                 .Sum(t => t.Amount),
-            MinutesSinceLastTransaction = lastTransactionAt is null
-                ? null
-                : (occurredAt - lastTransactionAt.Value).TotalMinutes,
-            IsNewMerchant = isNewMerchant,
+            MinutesSinceLastTransaction = (occurredAt - last)?.TotalMinutes,
+            IsNewMerchant = !history.MerchantSeen,
             CalculatedAt = calculatedAt.ToUniversalTime()
         };
     }

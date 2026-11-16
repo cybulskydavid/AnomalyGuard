@@ -1,3 +1,4 @@
+using System.Globalization;
 using AnomalyGuard.Api.Domain.Shared;
 
 namespace AnomalyGuard.Api.Domain.Transactions;
@@ -8,13 +9,19 @@ namespace AnomalyGuard.Api.Domain.Transactions;
 /// </summary>
 public sealed class Transaction
 {
+    /// <summary>Largest accepted amount; the database column and its check constraint use the same limit.</summary>
+    public const decimal MaxAmount = 9_999_999_999_999_999.99m;
+
+    /// <summary>Number of decimal places an amount may use. One policy for every currency in this demo.</summary>
+    public const int AmountDecimalPlaces = 2;
+
     public Guid Id { get; private set; }
     public Guid AccountId { get; private set; }
 
     /// <summary>Identifier of the transaction in the tenant's own system; unique within the account.</summary>
     public string ExternalTransactionId { get; private set; } = null!;
 
-    /// <summary>Always positive, expressed in <see cref="Currency"/>.</summary>
+    /// <summary>Positive amount up to <see cref="MaxAmount"/>, with at most <see cref="AmountDecimalPlaces"/> decimal places, expressed in <see cref="Currency"/>.</summary>
     public decimal Amount { get; private set; }
 
     /// <summary>Three upper-case letters in ISO 4217 format. Amounts of different currencies are never summed.</summary>
@@ -38,10 +45,10 @@ public sealed class Transaction
     /// <exception cref="DomainException">An invariant described on the properties is violated.</exception>
     public static Transaction Create(
         Guid accountId,
-        string externalTransactionId,
+        string? externalTransactionId,
         decimal amount,
-        string currency,
-        string merchantId,
+        string? currency,
+        string? merchantId,
         string? merchantCategory,
         DateTimeOffset occurredAt,
         DateTimeOffset receivedAt,
@@ -49,6 +56,14 @@ public sealed class Transaction
     {
         if (amount <= 0)
             throw new DomainException($"{nameof(Amount)} must be positive.");
+
+        if (amount > MaxAmount)
+            throw new DomainException(
+                $"{nameof(Amount)} must not exceed {MaxAmount.ToString(CultureInfo.InvariantCulture)}.");
+
+        // Rejected rather than rounded: the stored fact must be exactly what the client sent.
+        if (decimal.Round(amount, AmountDecimalPlaces) != amount)
+            throw new DomainException($"{nameof(Amount)} must have at most {AmountDecimalPlaces} decimal places.");
 
         if (currency is not { Length: 3 } || !currency.All(c => c is >= 'A' and <= 'Z'))
             throw new DomainException($"{nameof(Currency)} must be a three-letter upper-case ISO 4217 code.");

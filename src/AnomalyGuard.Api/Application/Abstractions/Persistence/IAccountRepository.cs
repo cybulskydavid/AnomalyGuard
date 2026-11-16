@@ -6,8 +6,13 @@ namespace AnomalyGuard.Api.Application.Abstractions.Persistence;
 public interface IAccountRepository
 {
     /// <summary>
-    /// Returns the account only if it belongs to a customer of the given, active tenant.
-    /// TenantId lives only on customers, so ownership is always resolved through Account -> Customer.
+    /// Locks the account for the rest of the current transaction and returns it, but only if it belongs
+    /// to a customer of the given, active tenant. TenantId lives only on customers, so ownership is
+    /// always resolved through Account -> Customer.
     /// </summary>
-    Task<Account?> GetForTenantAsync(Guid accountId, Guid tenantId, CancellationToken cancellationToken);
+    /// <remarks>
+    /// Must be called inside <see cref="IUnitOfWork.BeginTransactionAsync"/>. Callers for the same account
+    /// wait for each other here, so everything they read afterwards includes the previous caller's writes.
+    /// </remarks>
+    Task<Account?> LockForTenantAsync(Guid accountId, Guid tenantId, CancellationToken cancellationToken);
 }
