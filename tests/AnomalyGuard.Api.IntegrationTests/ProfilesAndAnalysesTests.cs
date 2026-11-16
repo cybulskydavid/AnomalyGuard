@@ -3,6 +3,7 @@ using System.Text.Json;
 using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Shared;
 using AnomalyGuard.Api.Domain.Transactions;
+using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 
@@ -50,6 +51,30 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
         var postgres = Assert.IsType<PostgresException>(exception.InnerException);
         Assert.Equal(PostgresErrorCodes.UniqueViolation, postgres.SqlState);
         Assert.Equal(constraintName, postgres.ConstraintName);
+    }
+
+    [Fact]
+    public async Task Demo_data_has_a_current_profile_for_account_a_and_none_for_account_b()
+    {
+        var profiles = await factory.WithDbContextAsync(db => db.BehavioralProfiles.AsNoTracking()
+            .Where(p => p.AccountId == DevelopmentDatabaseInitializer.AccountAId
+                || p.AccountId == DevelopmentDatabaseInitializer.AccountBId)
+            .ToListAsync());
+
+        var profile = Assert.Single(profiles);
+        Assert.Equal(DevelopmentDatabaseInitializer.ProfileAId, profile.Id);
+        Assert.Equal(DevelopmentDatabaseInitializer.AccountAId, profile.AccountId);
+        Assert.True(profile.IsCurrent);
+    }
+
+    [Fact]
+    public async Task Seeding_twice_does_not_duplicate_demo_data()
+    {
+        await DevelopmentDatabaseInitializer.MigrateAndSeedAsync(factory.Services);
+
+        var count = await factory.WithDbContextAsync(db => db.BehavioralProfiles
+            .CountAsync(p => p.AccountId == DevelopmentDatabaseInitializer.AccountAId));
+        Assert.Equal(1, count);
     }
 
     [Fact]
