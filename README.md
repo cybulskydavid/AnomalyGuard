@@ -1,42 +1,57 @@
 # AnomalyGuard
 
-A demo for a talk about [Dapr](https://dapr.io): a .NET service registers account transactions and requests an analysis of each one for unusual behaviour. The goal is to show what Dapr provides and what the application still has to do itself. It is a simulation and does not detect real fraud.
+A demo for a talk about [Dapr](https://dapr.io). A .NET API registers account transactions, and a Python worker checks each one for unusual behaviour. The point is to show what Dapr does and what the application still has to do itself. It is a simulation, not real fraud detection.
 
 ## Status
 
 | Part | Status |
 |---|---|
 | .NET API storing transactions in PostgreSQL | working |
-| Dapr Pub/Sub: analysis request and result | planned |
-| Python worker with scoring | planned |
+| Dapr Pub/Sub: analysis request and result | working |
+| Python worker | working, with fixed rules (`rules-v0`) instead of a trained model |
 | Dapr Service Invocation: synchronous preview | planned |
+
+## How it works
+
+1. `POST /transactions` stores the transaction and an analysis request in PostgreSQL.
+2. The API publishes `transaction.analysis-requested.v1` through its Dapr sidecar to Redis Streams.
+3. The worker gets it from its sidecar, scores it and publishes `transaction.analyzed.v1`.
+4. The API gets the result and stores one `Analysis`.
+
+The apps never talk to Redis. Each talks only to its own sidecar on `localhost:3500`; the broker is configured in `infrastructure/dapr/components`.
 
 ## Running
 
-Needs Docker and the .NET 10 SDK.
+Needs Docker. Run from the repository root:
 
 ```bash
-# API and database in containers
-docker compose -f infrastructure/compose.yaml up -d --build
+c="docker compose -f infrastructure/compose.yaml"
 
-# or only the database, with the API run locally
-docker compose -f infrastructure/compose.yaml up -d postgres
-dotnet run --project src/AnomalyGuard.Api --launch-profile http
+$c up -d --build     # start everything (also after every code change)
+$c ps                # 6 services "Up"
+$c down              # stop; add -v to also delete the database
 ```
 
-The API listens on `http://localhost:5261` in both cases, so run only one of them. PostgreSQL is on host port `5433` (user and password `postgres`). In the `Development` environment the API applies migrations and inserts demo data at startup.
+The API is at <http://localhost:5261> (reference: `/swagger`). On startup it migrates the database and adds demo data.
 
-API reference: <http://localhost:5261/swagger>.
+**Keep each app and its sidecar together.** A sidecar shares its app's network, so it breaks when its app gets a new container:
+
+- Rebuild the whole stack (`$c up -d --build`), not a single service.
+- Stop and start an app together with its sidecar, app first:
+  `$c stop anomaly-worker-dapr anomaly-worker`, then `$c start anomaly-worker anomaly-worker-dapr`.
+- If analyses stop arriving, `$c up -d` recreates a broken sidecar.
+
+To debug the API in an IDE without Dapr, start only the database (`$c up -d postgres`) and run `dotnet run --project src/AnomalyGuard.Api --launch-profile http`. Transactions are stored, but no analyses arrive. Don't run both ways at once; they use the same port.
 
 ## Try it
 
-Every request needs an `X-Tenant-Id` header; another tenant's data returns `404`. Demo data:
+Every request needs an `X-Tenant-Id` header. Demo data:
 
 | | Tenant A | Tenant B |
 |---|---|---|
 | `X-Tenant-Id` | `33333333-3333-4333-8333-333333333333` | `33333333-3333-4333-8333-3333333333bb` |
 | `accountId` | `55555555-5555-4555-8555-555555555555` | `55555555-5555-4555-8555-5555555555bb` |
-| Behavioral profile | yes | none (cold start) |
+| Behavioral profile | yes | none |
 
 ```bash
 curl -i -X POST http://localhost:5261/transactions \
@@ -52,24 +67,70 @@ curl -i -X POST http://localhost:5261/transactions \
   }'
 ```
 
-The `Location` header of the `201` response points to `GET /transactions/{id}`.
+Then `GET` the URL from the `Location` header with the same `X-Tenant-Id`. Its `analysis` is `null` for about a second, then filled in. This example is an anomaly: the amount is far above the account's usual one and the merchant is new.
+
+## Failure scenarios
+
+```bash
+# Worker down: requests wait in Redis and are delivered when it is back.
+$c stop anomaly-worker-dapr anomaly-worker
+# ...POST a transaction...
+$c exec redis redis-cli XINFO GROUPS transaction.analysis-requested.v1   # "lag" = waiting messages
+$c start anomaly-worker anomaly-worker-dapr
+
+# API sidecar down: the transaction is stored, but the request is never sent (see "Dual write" below).
+$c stop anomaly-api-dapr
+# ...POST a transaction: 201, plus an error in the API log...
+$c start anomaly-api-dapr
+
+# Database down when a result arrives: Dapr retries every 5 s.
+# Back within a minute: the result is stored. Later: it goes to the dead-letter topic.
+$c stop anomaly-worker-dapr anomaly-worker
+# ...POST a transaction...
+$c stop postgres && $c start anomaly-worker anomaly-worker-dapr
+$c start postgres
+
+# Duplicate result: copy the latest result in Redis. The API logs "already stored" and keeps one analysis.
+$c exec redis sh -c 'redis-cli --raw XREVRANGE transaction.analyzed.v1 + - COUNT 1 | sed -n 3p | tr -d "\n" | xargs -0 redis-cli XADD transaction.analyzed.v1 "*" data'
+
+# Dead letters: messages that failed every retry or were rejected.
+$c exec redis redis-cli XRANGE transaction.analyzed.v1.deadletter - +
+
+# Transactions that never got an analysis:
+$c exec postgres psql -U postgres -d anomaly_guard -c \
+  "SELECT r.transaction_id FROM analysis_requests r LEFT JOIN analyses a USING (transaction_id) WHERE a.transaction_id IS NULL"
+```
+
+## Configuration
+
+- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr` and `Analysis`. Override with environment variables, e.g. `Dapr__PubSubName`.
+- **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
+- **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries.
+
+Invalid settings stop the app at startup. The pub/sub name `eventbus` must be the same everywhere.
 
 ## Design notes
 
-- **Context snapshot.** A transaction is stored with a snapshot of the account's earlier history (counts over 5 minutes, 1 hour and 24 hours, amount spent that UTC day in the same currency, time since the last transaction, whether the merchant is new). It is calculated once, never changes, and is meant as the model's input.
-- **Amounts** are never rounded: at most two decimal places for every currency, so `1.234` returns `400`. The `TransactionAmountTwoDecimalPlaces` migration refuses to run, and so stops the API at startup, if existing rows would need rounding.
-- **Concurrency.** Registrations for one account run one at a time (a database transaction locking the account row), so each context includes everything registered before it.
+- **Context snapshot.** Each transaction stores a snapshot of the account's earlier activity (counts over 5 minutes, 1 hour and 24 hours, today's spending, time since the last transaction, new merchant or not). It never changes and is the model's input.
+- **Pinned request.** The profile and model are chosen when the transaction is registered and stored with it, so a repeated request is always analysed the same way.
+- **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried.
+- **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
+- **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`.
+- **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 
 ## Known limitations
 
-- The tenant comes from a plain header that any client can set: a demo simplification, not security.
-- A transaction arriving late with an earlier `occurredAt` does not change contexts already stored. One with an identical `occurredAt` is not part of the history.
-- Amounts in different currencies are not converted or summed.
+- **Dual write.** Saving a transaction and publishing its request are two steps, and Dapr does not make them atomic. If publishing fails, the analysis never runs (a transactional outbox would fix this).
+- The tenant comes from a plain header, and the result endpoint has no authentication. Not secure; demo only.
+- Retries stop after about a minute. Nothing reprocesses dead letters.
+- A transaction arriving late does not update contexts already stored.
+- Amounts in different currencies are not converted.
 
 ## Tests
 
 ```bash
-dotnet test
+dotnet test                                  # needs Docker (Testcontainers), not the compose stack
+cd src/anomaly-worker && uv run pytest       # needs uv
 ```
 
-Integration tests run the real API against throwaway PostgreSQL containers (Testcontainers), so they need Docker but not the compose stack.
+Message examples shared by both test suites are in `tests/contracts`.
