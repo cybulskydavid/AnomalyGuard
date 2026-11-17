@@ -1,6 +1,7 @@
 using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using AnomalyGuard.Api.Application.Abstractions.Persistence;
 using AnomalyGuard.Api.Infrastructure.Messaging;
+using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -33,20 +34,31 @@ public static class DependencyInjection
         return services;
     }
 
-    /// <summary>Registers the publisher that talks to the local Dapr sidecar (configuration section "Dapr").</summary>
+    /// <summary>
+    /// Registers the transactional outbox, its background dispatcher and the publisher that talks to the
+    /// local Dapr sidecar (configuration sections "Outbox" and "Dapr").
+    /// </summary>
     public static IServiceCollection AddMessaging(this IServiceCollection services)
     {
         services.AddOptions<DaprOptions>()
             .BindConfiguration(DaprOptions.SectionName)
             .ValidateDataAnnotations()
             .ValidateOnStart();
+        services.AddOptions<OutboxOptions>()
+            .BindConfiguration(OutboxOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
 
-        services.AddHttpClient<IAnalysisRequestPublisher, DaprAnalysisRequestPublisher>((provider, client) =>
+        services.AddHttpClient<IMessagePublisher, DaprPublisher>((provider, client) =>
         {
             var options = provider.GetRequiredService<IOptions<DaprOptions>>().Value;
             client.BaseAddress = options.HttpEndpoint;
             client.Timeout = options.PublishTimeout;
         });
+
+        services.AddScoped<IOutbox, EfOutbox>();
+        services.AddScoped<OutboxPublisher>();
+        services.AddHostedService<OutboxDispatcher>();
 
         return services;
     }

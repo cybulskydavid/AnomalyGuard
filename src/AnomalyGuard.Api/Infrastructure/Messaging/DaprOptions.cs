@@ -19,8 +19,8 @@ public sealed class DaprOptions
     public string PubSubName { get; init; } = null!;
 
     /// <summary>
-    /// How long a publish may take. Publishing runs while the client waits for its 201, so a missing
-    /// sidecar must fail fast.
+    /// How long one publish may take. The outbox dispatcher holds the batch's row locks meanwhile, so a
+    /// hanging sidecar must fail fast.
     /// </summary>
     [Range(typeof(TimeSpan), "00:00:00.1", "00:01:00")]
     public TimeSpan PublishTimeout { get; init; }

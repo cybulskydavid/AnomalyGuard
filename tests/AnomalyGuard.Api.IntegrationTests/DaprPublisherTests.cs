@@ -1,12 +1,11 @@
 using System.Net;
-using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using AnomalyGuard.Api.Infrastructure.Messaging;
 using Microsoft.Extensions.Options;
 
 namespace AnomalyGuard.Api.IntegrationTests;
 
 /// <summary>The HTTP call to the Dapr sidecar, with the sidecar replaced by a stub handler.</summary>
-public sealed class DaprAnalysisRequestPublisherTests
+public sealed class DaprPublisherTests
 {
     private static readonly DaprOptions Settings = new()
     {
@@ -19,28 +18,36 @@ public sealed class DaprAnalysisRequestPublisherTests
     {
         public HttpRequestMessage? Request { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        /// <summary>Read while sending, because the publisher disposes the content afterwards.</summary>
+        public string? Body { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Request = request;
-            return Task.FromResult(respond(request));
+            Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return respond(request);
         }
     }
 
-    private static DaprAnalysisRequestPublisher PublisherFor(StubSidecar sidecar) =>
+    private const string Topic = "transaction.analysis-requested.v1";
+    private const string Payload = """{"analysisId":"22222222-2222-4222-8222-222222222222"}""";
+
+    private static DaprPublisher PublisherFor(StubSidecar sidecar) =>
         new(new HttpClient(sidecar) { BaseAddress = Settings.HttpEndpoint }, Options.Create(Settings));
 
     [Fact]
-    public async Task Publishes_json_to_the_configured_component_and_contract_topic()
+    public async Task Publishes_the_payload_as_json_to_the_configured_component_and_topic()
     {
         var sidecar = new StubSidecar(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
 
-        await PublisherFor(sidecar).PublishAsync(ContractExamples.AnalysisRequested(), CancellationToken.None);
+        await PublisherFor(sidecar).PublishAsync(Topic, Payload, CancellationToken.None);
 
         Assert.Equal(HttpMethod.Post, sidecar.Request!.Method);
         Assert.Equal(
             "http://localhost:3500/v1.0/publish/configured-bus/transaction.analysis-requested.v1",
             sidecar.Request.RequestUri!.ToString());
         Assert.Equal("application/json", sidecar.Request.Content!.Headers.ContentType!.MediaType);
+        Assert.Equal(Payload, sidecar.Body);
     }
 
     [Fact]
@@ -48,8 +55,8 @@ public sealed class DaprAnalysisRequestPublisherTests
     {
         var sidecar = new StubSidecar(_ => new HttpResponseMessage(HttpStatusCode.InternalServerError));
 
-        await Assert.ThrowsAsync<AnalysisRequestPublishException>(() =>
-            PublisherFor(sidecar).PublishAsync(ContractExamples.AnalysisRequested(), CancellationToken.None));
+        await Assert.ThrowsAsync<PublishException>(() =>
+            PublisherFor(sidecar).PublishAsync(Topic, Payload, CancellationToken.None));
     }
 
     [Fact]
@@ -60,8 +67,8 @@ public sealed class DaprAnalysisRequestPublisherTests
             Content = new BrokenContent()
         });
 
-        await Assert.ThrowsAsync<AnalysisRequestPublishException>(() =>
-            PublisherFor(sidecar).PublishAsync(ContractExamples.AnalysisRequested(), CancellationToken.None));
+        await Assert.ThrowsAsync<PublishException>(() =>
+            PublisherFor(sidecar).PublishAsync(Topic, Payload, CancellationToken.None));
     }
 
     /// <summary>A response body whose connection drops while it is being read.</summary>
@@ -82,7 +89,7 @@ public sealed class DaprAnalysisRequestPublisherTests
     {
         var sidecar = new StubSidecar(_ => throw new HttpRequestException("Connection refused"));
 
-        await Assert.ThrowsAsync<AnalysisRequestPublishException>(() =>
-            PublisherFor(sidecar).PublishAsync(ContractExamples.AnalysisRequested(), CancellationToken.None));
+        await Assert.ThrowsAsync<PublishException>(() =>
+            PublisherFor(sidecar).PublishAsync(Topic, Payload, CancellationToken.None));
     }
 }

@@ -1,0 +1,23 @@
+using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace AnomalyGuard.Api.Infrastructure.Persistence.Configurations;
+
+/// <summary>Table mapping of the outbox; the partial index keeps finding unsent messages cheap.</summary>
+internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage>
+{
+    public void Configure(EntityTypeBuilder<OutboxMessage> builder)
+    {
+        builder.ToTable("outbox_messages");
+        builder.HasKey(m => m.Id);
+        builder.Property(m => m.Id).ValueGeneratedNever();
+        builder.Property(m => m.Topic).HasMaxLength(OutboxMessage.MaxTopicLength);
+        builder.Property(m => m.Payload).HasColumnType("jsonb");
+        builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);
+
+        builder.HasIndex(m => m.CreatedAt)
+            .HasFilter("published_at IS NULL")
+            .HasDatabaseName("ix_outbox_messages_unpublished");
+    }
+}

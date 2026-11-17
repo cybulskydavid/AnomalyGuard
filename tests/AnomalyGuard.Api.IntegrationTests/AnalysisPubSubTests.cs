@@ -3,7 +3,6 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Transactions;
@@ -12,8 +11,8 @@ using Microsoft.EntityFrameworkCore;
 namespace AnomalyGuard.Api.IntegrationTests;
 
 /// <summary>
-/// Both ends of the analysis flow in the API, without Dapr: the request published after registration
-/// (recorded by a fake publisher) and the result delivered to the subscription endpoint as a CloudEvent.
+/// Both ends of the analysis flow in the API, without Dapr: the request written to the outbox on
+/// registration and the result delivered to the subscription endpoint as a CloudEvent.
 /// </summary>
 public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClassFixture<AnomalyGuardApiFactory>
 {
@@ -101,14 +100,14 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
         factory.WithDbContextAsync(db => db.Analyses.CountAsync(a => a.TransactionId == transactionId));
 
     [Fact]
-    public async Task Registration_publishes_a_request_pinned_to_the_current_profile()
+    public async Task Registration_writes_a_request_pinned_to_the_current_profile_to_the_outbox()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var profile = await AddProfileAsync(accountId);
 
         var transactionId = await RegisterAsync(tenantId, accountId, amount: 5400m);
 
-        var message = factory.Publisher.PublishedFor(transactionId);
+        var message = await factory.AnalysisRequestedFor(transactionId);
         var stored = await factory.WithDbContextAsync(db =>
             db.AnalysisRequests.AsNoTracking().SingleAsync(r => r.TransactionId == transactionId));
         Assert.Equal(stored.AnalysisId, message.AnalysisId);
@@ -130,28 +129,30 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
 
         var transactionId = await RegisterAsync(tenantId, accountId);
 
-        Assert.Null(factory.Publisher.PublishedFor(transactionId).BehavioralProfile);
+        Assert.Null((await factory.AnalysisRequestedFor(transactionId)).BehavioralProfile);
     }
 
-    public static TheoryData<Exception> PublishFailures => new()
-    {
-        new AnalysisRequestPublishException("Simulated sidecar outage."),
-        // Not a publish failure the publisher knows about; it must not escape after the commit either.
-        new InvalidOperationException("Unexpected failure.")
-    };
-
-    [Theory]
-    [MemberData(nameof(PublishFailures))]
-    public async Task Failed_publish_still_registers_the_transaction_and_its_request(Exception failure)
+    [Fact]
+    public async Task Rejected_registration_leaves_nothing_in_the_outbox()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        factory.Publisher.Failures[accountId] = failure;
+        var client = factory.CreateClientFor(tenantId);
+        var request = new
+        {
+            accountId,
+            externalTransactionId = "same-id",
+            amount = 10m,
+            currency = "PLN",
+            merchantId = "merchant-1",
+            occurredAt = Now
+        };
+        Assert.Equal(HttpStatusCode.Created, (await client.PostAsJsonAsync("/transactions", request)).StatusCode);
+        var before = await factory.WithDbContextAsync(db => db.OutboxMessages.CountAsync());
 
-        var transactionId = await RegisterAsync(tenantId, accountId);
+        // The duplicate is rolled back, and with it the outbox row it would have added.
+        Assert.Equal(HttpStatusCode.Conflict, (await client.PostAsJsonAsync("/transactions", request)).StatusCode);
 
-        // The dual-write gap: the transaction is committed, but no worker will ever see the request.
-        Assert.False(factory.Publisher.WasPublishedFor(transactionId));
-        Assert.True(await factory.WithDbContextAsync(db => db.AnalysisRequests.AnyAsync(r => r.TransactionId == transactionId)));
+        Assert.Equal(before, await factory.WithDbContextAsync(db => db.OutboxMessages.CountAsync()));
     }
 
     [Fact]
@@ -159,7 +160,7 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var transactionId = await RegisterAsync(tenantId, accountId);
-        var request = factory.Publisher.PublishedFor(transactionId);
+        var request = await factory.AnalysisRequestedFor(transactionId);
         var client = factory.CreateClientFor(tenantId);
 
         var before = await client.GetFromJsonAsync<JsonElement>($"/transactions/{transactionId}");
@@ -180,7 +181,7 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var transactionId = await RegisterAsync(tenantId, accountId);
-        var result = ResultFor(factory.Publisher.PublishedFor(transactionId));
+        var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
 
         Assert.Equal("SUCCESS", await DeliverAsync(result.DeepClone()));
         Assert.Equal("SUCCESS", await DeliverAsync(result.DeepClone()));
@@ -193,7 +194,7 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var transactionId = await RegisterAsync(tenantId, accountId);
-        var result = ResultFor(factory.Publisher.PublishedFor(transactionId));
+        var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
 
         var statuses = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => DeliverAsync(result.DeepClone())));
 
@@ -220,7 +221,7 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
         await AddProfileAsync(accountId);
         var transactionId = await RegisterAsync(tenantId, accountId);
         var otherTransactionId = await RegisterAsync(tenantId, accountId);
-        var result = ResultFor(factory.Publisher.PublishedFor(transactionId));
+        var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
         var inner = result["result"]!.AsObject();
 
         switch (field)
@@ -251,7 +252,7 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var transactionId = await RegisterAsync(tenantId, accountId);
-        var result = ResultFor(factory.Publisher.PublishedFor(transactionId));
+        var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
 
         var path = field.Split('.');
         var owner = path.Length == 1 ? result : result[path[0]]!.AsObject();
@@ -266,7 +267,7 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var transactionId = await RegisterAsync(tenantId, accountId);
-        var result = ResultFor(factory.Publisher.PublishedFor(transactionId));
+        var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
         result["result"]!["modelVersion"] = null;
 
         Assert.Equal("DROP", await DeliverAsync(result));
