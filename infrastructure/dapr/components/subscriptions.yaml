@@ -1,5 +1,8 @@
 # Declarative subscriptions: which topic is delivered to which app route. Scopes limit each one to
 # the app that consumes it, so the publisher of a topic does not also receive it.
+# A message whose delivery still fails after the retries of resiliency.yaml is published to the
+# dead-letter topic instead of being lost. Nothing consumes those topics; they are inspected by hand
+# (see the README).
 apiVersion: dapr.io/v2alpha1
 kind: Subscription
 metadata:
@@ -9,6 +12,7 @@ spec:
   topic: transaction.analysis-requested.v1
   routes:
     default: /events/analysis-requested
+  deadLetterTopic: transaction.analysis-requested.v1.deadletter
 scopes:
   - anomaly-worker
 ---
@@ -21,5 +25,6 @@ spec:
   topic: transaction.analyzed.v1
   routes:
     default: /events/transaction-analyzed
+  deadLetterTopic: transaction.analyzed.v1.deadletter
 scopes:
   - anomaly-api
