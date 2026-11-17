@@ -1,0 +1,23 @@
+[project]
+name = "anomaly-worker"
+version = "0.1.0"
+description = "Stateless analysis worker of the AnomalyGuard demo, driven by Dapr Pub/Sub."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.163,<0.164",
+    "httpx>=0.28,<0.29",
+    # Imported directly by the contract models; not left to whatever FastAPI happens to pull in.
+    "pydantic>=2.14,<3",
+    "uvicorn>=0.54,<0.55",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2,<10",
+]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
