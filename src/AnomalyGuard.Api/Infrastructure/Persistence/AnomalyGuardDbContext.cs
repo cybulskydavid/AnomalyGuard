@@ -11,6 +11,8 @@ public sealed class AnomalyGuardDbContext(DbContextOptions<AnomalyGuardDbContext
 {
     public DbSet<Transaction> Transactions => Set<Transaction>();
 
+    public DbSet<AnalysisRequest> AnalysisRequests => Set<AnalysisRequest>();
+
     public DbSet<Analysis> Analyses => Set<Analysis>();
 
     public DbSet<Account> Accounts => Set<Account>();

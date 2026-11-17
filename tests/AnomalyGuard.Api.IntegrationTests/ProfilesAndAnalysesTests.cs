@@ -13,16 +13,16 @@ namespace AnomalyGuard.Api.IntegrationTests;
 public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : IClassFixture<AnomalyGuardApiFactory>
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 10, 12, 0, 0, TimeSpan.Zero);
+    private static readonly TimeSpan FreshnessLimit = TimeSpan.FromDays(30);
 
     private static BehavioralProfile Profile(Guid accountId, int version) => BehavioralProfile.Create(
         Guid.NewGuid(), accountId, version, 120m, 150m, 3.2, Now.AddDays(-30), Now, Now);
 
-    private static Analysis AnalysisOf(Transaction transaction, BehavioralProfile? profile, Guid? analysisId = null) =>
-        Analysis.Create(
-            transaction, profile, analysisId ?? Guid.NewGuid(), isAnomaly: true, anomalyScore: 0.87,
-            modelVersion: "rules-v0", featureSchemaVersion: 1, profileWasStale: false, analyzedAt: Now);
+    private static Analysis AnalysisOf(AnalysisRequest request) =>
+        Analysis.Create(request, isAnomaly: true, anomalyScore: 0.87, analyzedAt: Now);
 
-    private async Task<Transaction> RegisterTransactionAsync(Guid tenantId, Guid accountId)
+    /// <summary>Registers a transaction through the API, which also stores its pinned analysis request.</summary>
+    private async Task<AnalysisRequest> RegisterTransactionAsync(Guid tenantId, Guid accountId)
     {
         var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", new
         {
@@ -36,8 +36,11 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
         response.EnsureSuccessStatusCode();
         var id = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("transactionId").GetGuid();
 
-        return await factory.WithDbContextAsync(db => db.Transactions.AsNoTracking().SingleAsync(t => t.Id == id));
+        return await factory.WithDbContextAsync(db => db.AnalysisRequests.AsNoTracking().SingleAsync(r => r.TransactionId == id));
     }
+
+    private Task<Transaction> LoadTransactionAsync(Guid transactionId) =>
+        factory.WithDbContextAsync(db => db.Transactions.AsNoTracking().SingleAsync(t => t.Id == transactionId));
 
     private Task<int> SaveAsync(params object[] entities) => factory.WithDbContextAsync(db =>
     {
@@ -81,15 +84,16 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
     public async Task Analysis_with_profile_round_trips()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await RegisterTransactionAsync(tenantId, accountId);
         var profile = Profile(accountId, version: 1);
-        var analysis = AnalysisOf(transaction, profile);
+        await SaveAsync(profile);
+        var request = await RegisterTransactionAsync(tenantId, accountId);
+        var analysis = AnalysisOf(request);
 
-        await SaveAsync(profile, analysis);
+        await SaveAsync(analysis);
 
         var loaded = await factory.WithDbContextAsync(db =>
-            db.Analyses.AsNoTracking().SingleAsync(a => a.TransactionId == transaction.Id));
-        Assert.Equal(analysis.AnalysisId, loaded.AnalysisId);
+            db.Analyses.AsNoTracking().SingleAsync(a => a.TransactionId == request.TransactionId));
+        Assert.Equal(request.AnalysisId, loaded.AnalysisId);
         Assert.Equal(profile.Id, loaded.BehavioralProfileId);
         Assert.True(loaded.IsAnomaly);
         Assert.Equal(0.87, loaded.AnomalyScore);
@@ -101,12 +105,12 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
     public async Task Cold_start_analysis_is_stored_without_profile()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await RegisterTransactionAsync(tenantId, accountId);
+        var request = await RegisterTransactionAsync(tenantId, accountId);
 
-        await SaveAsync(AnalysisOf(transaction, profile: null));
+        await SaveAsync(AnalysisOf(request));
 
         var loaded = await factory.WithDbContextAsync(db =>
-            db.Analyses.AsNoTracking().SingleAsync(a => a.TransactionId == transaction.Id));
+            db.Analyses.AsNoTracking().SingleAsync(a => a.TransactionId == request.TransactionId));
         Assert.Null(loaded.BehavioralProfileId);
     }
 
@@ -114,45 +118,64 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
     public async Task Second_analysis_of_the_same_transaction_is_rejected_by_the_database()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await RegisterTransactionAsync(tenantId, accountId);
-        await SaveAsync(AnalysisOf(transaction, profile: null));
+        var request = await RegisterTransactionAsync(tenantId, accountId);
+        await SaveAsync(AnalysisOf(request));
 
-        await AssertUniqueViolationAsync(() => SaveAsync(AnalysisOf(transaction, profile: null)), "pk_analyses");
+        await AssertUniqueViolationAsync(() => SaveAsync(AnalysisOf(request)), "pk_analyses");
 
-        Assert.Equal(1, await factory.WithDbContextAsync(db => db.Analyses.CountAsync(a => a.TransactionId == transaction.Id)));
+        Assert.Equal(1, await factory.WithDbContextAsync(db => db.Analyses.CountAsync(a => a.TransactionId == request.TransactionId)));
     }
 
-    [Fact]
-    public async Task Analysis_id_cannot_be_reused_for_another_transaction()
+    [Theory]
+    [InlineData("analysis_requests", "ix_analysis_requests_analysis_id")]
+    [InlineData("analyses", "ix_analyses_analysis_id")]
+    public async Task Analysis_id_is_unique_in_the_database(string table, string constraintName)
     {
+        // The domain cannot produce two rows with one analysis id, so the constraint is checked with SQL.
+        // A result is looked up by this id; a duplicate would make that lookup ambiguous.
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var first = await RegisterTransactionAsync(tenantId, accountId);
         var second = await RegisterTransactionAsync(tenantId, accountId);
-        var analysisId = Guid.NewGuid();
-        await SaveAsync(AnalysisOf(first, profile: null, analysisId));
+        await SaveAsync(AnalysisOf(first), AnalysisOf(second));
 
-        await AssertUniqueViolationAsync(
-            () => SaveAsync(AnalysisOf(second, profile: null, analysisId)), "ix_analyses_analysis_id");
+        var exception = await Assert.ThrowsAsync<PostgresException>(() => factory.WithDbContextAsync(db => table switch
+        {
+            "analysis_requests" => db.Database.ExecuteSqlAsync(
+                $"UPDATE analysis_requests SET analysis_id = {first.AnalysisId} WHERE transaction_id = {second.TransactionId}"),
+            _ => db.Database.ExecuteSqlAsync(
+                $"UPDATE analyses SET analysis_id = {first.AnalysisId} WHERE transaction_id = {second.TransactionId}")
+        }));
+
+        Assert.Equal(PostgresErrorCodes.UniqueViolation, exception.SqlState);
+        Assert.Equal(constraintName, exception.ConstraintName);
     }
 
     [Fact]
-    public async Task Profile_of_another_account_is_rejected_by_the_domain()
+    public async Task Request_with_profile_of_another_account_is_rejected_by_the_domain()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var (_, otherAccountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await RegisterTransactionAsync(tenantId, accountId);
+        var transaction = await LoadTransactionAsync((await RegisterTransactionAsync(tenantId, accountId)).TransactionId);
 
-        Assert.Throws<DomainException>(() => AnalysisOf(transaction, Profile(otherAccountId, version: 1)));
+        Assert.Throws<DomainException>(() =>
+            AnalysisRequest.Create(transaction, Profile(otherAccountId, version: 1), "rules-v0", 1, FreshnessLimit, Now));
     }
 
-    [Fact]
-    public async Task Stale_profile_cannot_be_reported_without_a_profile()
+    [Theory]
+    [InlineData(30, false)]
+    [InlineData(31, true)]
+    public async Task Profile_older_than_the_freshness_limit_is_still_pinned_but_marked_stale(int ageInDays, bool stale)
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await RegisterTransactionAsync(tenantId, accountId);
+        var transaction = await LoadTransactionAsync((await RegisterTransactionAsync(tenantId, accountId)).TransactionId);
+        var calculatedAt = Now.AddDays(-ageInDays);
+        var profile = BehavioralProfile.Create(
+            Guid.NewGuid(), accountId, 1, 120m, 150m, 3.2, calculatedAt.AddDays(-30), calculatedAt, calculatedAt);
 
-        Assert.Throws<DomainException>(() => Analysis.Create(
-            transaction, null, Guid.NewGuid(), false, 0.1, "rules-v0", 1, profileWasStale: true, Now));
+        var request = AnalysisRequest.Create(transaction, profile, "rules-v0", 1, FreshnessLimit, Now);
+
+        Assert.Equal(profile.Id, request.BehavioralProfileId);
+        Assert.Equal(stale, request.ProfileWasStale);
     }
 
     [Fact]
