@@ -5,10 +5,15 @@ from tests.support import cloud_event, load_contract
 ROUTE = "/events/analysis-requested"
 
 
-def test_result_of_the_contract_request_matches_the_contract_result(client, publisher, request_message):
-    response = client.post(ROUTE, json=cloud_event(request_message))
+def assert_delivery(response, status: str) -> None:
+    """Dapr reads both: the HTTP status (anything but 2xx means retry) and the status in the body."""
+    assert response.status_code == 200
+    assert response.json() == {"status": status}
 
-    assert response.json() == {"status": "SUCCESS"}
+
+def test_result_of_the_contract_request_matches_the_contract_result(client, publisher, request_message):
+    assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "SUCCESS")
+
     [published] = publisher.published
     actual = published.model_dump(mode="json", by_alias=True)
     expected = load_contract("transaction-analyzed.v1.json")
@@ -19,14 +24,14 @@ def test_result_of_the_contract_request_matches_the_contract_result(client, publ
 def test_cold_start_result_has_no_profile(client, publisher, request_message):
     request_message["behavioralProfile"] = None
 
-    assert client.post(ROUTE, json=cloud_event(request_message)).json() == {"status": "SUCCESS"}
+    assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "SUCCESS")
     assert publisher.published[0].behavioral_profile_id is None
 
 
 def test_redelivered_request_is_analysed_again_with_the_same_analysis_id(client, publisher, request_message):
     # The worker keeps no state; the API recognises the duplicate result by analysisId.
     for _ in range(2):
-        assert client.post(ROUTE, json=cloud_event(request_message)).json() == {"status": "SUCCESS"}
+        assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "SUCCESS")
 
     assert {str(m.analysis_id) for m in publisher.published} == {request_message["analysisId"]}
     assert len(publisher.published) == 2
@@ -35,7 +40,7 @@ def test_redelivered_request_is_analysed_again_with_the_same_analysis_id(client,
 def test_failed_publish_asks_dapr_to_retry(client, publisher, request_message):
     publisher.fail = True
 
-    assert client.post(ROUTE, json=cloud_event(request_message)).json() == {"status": "RETRY"}
+    assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "RETRY")
 
 
 @pytest.mark.parametrize(
@@ -46,12 +51,23 @@ def test_failed_publish_asks_dapr_to_retry(client, publisher, request_message):
         pytest.param(lambda m: m.update(schemaVersion=2), id="unknown message schema"),
         pytest.param(lambda m: m.pop("transactionContext"), id="missing field"),
         pytest.param(lambda m: m["transaction"].update(amount="lots"), id="wrong type"),
+        # Values the API never sends: scoring them would publish a result built on impossible data.
+        pytest.param(lambda m: m["transactionContext"].update(schemaVersion=2), id="unknown context schema"),
+        pytest.param(lambda m: m["transaction"].update(amount=-1), id="negative amount"),
+        pytest.param(lambda m: m["transaction"].update(amount=0), id="zero amount"),
+        pytest.param(lambda m: m["transaction"].update(amount=1.234), id="amount with 3 decimal places"),
+        pytest.param(lambda m: m["transaction"].update(currency="pln"), id="currency not an ISO code"),
+        pytest.param(lambda m: m["transactionContext"].update(transactionsLast5Minutes=-1), id="negative count"),
+        pytest.param(lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency=-5), id="negative daily sum"),
+        pytest.param(lambda m: m["transactionContext"].update(minutesSinceLastTransaction=-1), id="negative time since last"),
+        pytest.param(lambda m: m["behavioralProfile"].update(medianAmount=-120), id="negative profile median"),
+        pytest.param(lambda m: m["behavioralProfile"].update(version=0), id="profile version 0"),
     ],
 )
 def test_message_that_can_never_be_processed_is_dropped(client, publisher, request_message, change):
     change(request_message)
 
-    assert client.post(ROUTE, json=cloud_event(request_message)).json() == {"status": "DROP"}
+    assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "DROP")
     assert publisher.published == []
 
 
@@ -59,5 +75,5 @@ def test_message_that_can_never_be_processed_is_dropped(client, publisher, reque
 def test_unreadable_body_is_dropped(client, publisher, body):
     response = client.post(ROUTE, content=body, headers={"Content-Type": "application/cloudevents+json"})
 
-    assert response.json() == {"status": "DROP"}
+    assert_delivery(response, "DROP")
     assert publisher.published == []

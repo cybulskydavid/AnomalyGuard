@@ -23,12 +23,12 @@ public sealed class ConfigurationTests(AnomalyGuardApiFactory factory) : IClassF
             amount = 10m,
             currency = "PLN",
             merchantId = "merchant-1",
-            occurredAt = DateTimeOffset.UtcNow
+            occurredAt = AnomalyGuardApiFactory.Start
         });
         response.EnsureSuccessStatusCode();
         var transactionId = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("transactionId").GetGuid();
 
-        Assert.Equal("rules-v9", factory.Publisher.PublishedFor(transactionId).RequestedModelVersion);
+        Assert.Equal("rules-v9", (await factory.AnalysisRequestedFor(transactionId)).RequestedModelVersion);
     }
 
     [Theory]
@@ -37,6 +37,10 @@ public sealed class ConfigurationTests(AnomalyGuardApiFactory factory) : IClassF
     [InlineData("Dapr:PublishTimeout", "00:00:00")]
     [InlineData("Analysis:ModelVersion", "")]
     [InlineData("Analysis:ProfileFreshnessLimit", "00:00:00")]
+    [InlineData("Outbox:PollingInterval", "00:00:00")]
+    [InlineData("Outbox:RetryDelay", "00:00:00")]
+    [InlineData("Outbox:MaxRetryDelay", "00:00:00")]
+    [InlineData("Outbox:BatchSize", "0")]
     public void Invalid_setting_stops_the_app_at_startup(string key, string value)
     {
         using var misconfigured = factory.WithWebHostBuilder(b => b.UseSetting(key, value));

@@ -7,14 +7,16 @@ A demo for a talk about [Dapr](https://dapr.io). A .NET API registers account tr
 | Part | Status |
 |---|---|
 | .NET API storing transactions in PostgreSQL | working |
-| Dapr Pub/Sub: analysis request and result | working |
+| Dapr Pub/Sub: analysis request and result, with retries and dead-letter topics | working |
+| Transactional outbox for the analysis request | working |
 | Python worker | working, with fixed rules (`rules-v0`) instead of a trained model |
+| End-to-end test against the real stack | working (`tests/e2e`) |
 | Dapr Service Invocation: synchronous preview | planned |
 
 ## How it works
 
-1. `POST /transactions` stores the transaction and an analysis request in PostgreSQL.
-2. The API publishes `transaction.analysis-requested.v1` through its Dapr sidecar to Redis Streams.
+1. `POST /transactions` stores the transaction, an analysis request and an outbox message in one PostgreSQL transaction.
+2. A background dispatcher in the API publishes the outbox message (`transaction.analysis-requested.v1`) through its Dapr sidecar to Redis Streams.
 3. The worker gets it from its sidecar, scores it and publishes `transaction.analyzed.v1`.
 4. The API gets the result and stores one `Analysis`.
 
@@ -78,9 +80,12 @@ $c stop anomaly-worker-dapr anomaly-worker
 $c exec redis redis-cli XINFO GROUPS transaction.analysis-requested.v1   # "lag" = waiting messages
 $c start anomaly-worker anomaly-worker-dapr
 
-# API sidecar down: the transaction is stored, but the request is never sent (see "Dual write" below).
+# API sidecar down: the request waits in the outbox and is sent when the sidecar is back
+# (at its next attempt: retries are 5, 10, 20, 40 s apart, then every minute).
 $c stop anomaly-api-dapr
-# ...POST a transaction: 201, plus an error in the API log...
+# ...POST a transaction: 201; the API log shows the failed attempts...
+$c exec postgres psql -U postgres -d anomaly_guard -c \
+  "SELECT topic, failed_attempts, last_error FROM outbox_messages WHERE published_at IS NULL"
 $c start anomaly-api-dapr
 
 # Database down when a result arrives: Dapr retries every 5 s.
@@ -103,7 +108,7 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
 
 ## Configuration
 
-- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr` and `Analysis`. Override with environment variables, e.g. `Dapr__PubSubName`.
+- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis` and `Outbox`. Override with environment variables, e.g. `Dapr__PubSubName`.
 - **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
 - **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries.
 
@@ -112,15 +117,16 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 ## Design notes
 
 - **Context snapshot.** Each transaction stores a snapshot of the account's earlier activity (counts over 5 minutes, 1 hour and 24 hours, today's spending, time since the last transaction, new merchant or not). It never changes and is the model's input.
-- **Pinned request.** The profile and model are chosen when the transaction is registered and stored with it, so a repeated request is always analysed the same way.
-- **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried.
-- **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
+- **Outbox.** The analysis request is saved as an outbox message in the same database transaction as the transaction itself, so a registered transaction can no longer lose its request, whatever happens to the sidecar. A background dispatcher publishes it (every second; `FOR UPDATE SKIP LOCKED`, so several API instances can run it). A message that fails waits 5 s, then twice as long after each further failure (up to 1 minute), and moves behind the other messages, so it cannot block them. Dapr's own outbox only works with its state store API, not with EF Core, so this one is written by hand.
+- **Pinned request.** The profile version and model are chosen when the transaction is registered and stored with it. A repeated request is analysed the same way, even if a newer profile version or a different model setting has taken over in the meantime.
+- **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried: unreadable ones, results that do not match their request, and requests with values the API never sends (e.g. a negative amount or an unknown context version).
+- **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times or 60 s in total, whichever comes first (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
 - **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`.
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 
 ## Known limitations
 
-- **Dual write.** Saving a transaction and publishing its request are two steps, and Dapr does not make them atomic. If publishing fails, the analysis never runs (a transactional outbox would fix this).
+- The outbox publishes at least once: if the API dies between publishing and marking a message as sent, it is sent again (harmless, consumers are idempotent). Sent messages are never cleaned up, and there is no ordering guarantee.
 - The tenant comes from a plain header, and the result endpoint has no authentication. Not secure; demo only.
 - Retries stop after about a minute. Nothing reprocesses dead letters.
 - A transaction arriving late does not update contexts already stored.
@@ -133,4 +139,10 @@ dotnet test                                  # needs Docker (Testcontainers), no
 cd src/anomaly-worker && uv run pytest       # needs uv
 ```
 
-Message examples shared by both test suites are in `tests/contracts`.
+Message examples shared by both test suites are in `tests/contracts`. Both suites replace the Dapr sidecar with fakes, so they do not prove that the services talk to each other. That is what the end-to-end test does, against the real stack:
+
+```bash
+python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the stack running
+```
+
+It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: a transaction gets exactly one analysis; with the worker and its sidecar stopped the request waits in Redis and is analysed once they are back; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.

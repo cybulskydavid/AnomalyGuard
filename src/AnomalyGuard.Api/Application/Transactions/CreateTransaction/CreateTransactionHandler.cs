@@ -10,25 +10,23 @@ using Microsoft.Extensions.Options;
 namespace AnomalyGuard.Api.Application.Transactions.CreateTransaction;
 
 /// <summary>
-/// Registers a transaction: verifies account ownership, snapshots the preceding history into a context,
-/// inserts one immutable row together with its pinned analysis request, and then publishes the request.
-/// Every early return leaves the database transaction uncommitted, which rolls it back and releases
-/// the account.
+/// Registers a transaction: verifies account ownership, snapshots the preceding history into a context
+/// and inserts one immutable row together with its pinned analysis request and the outbox message that
+/// will carry the request to the worker. Every early return leaves the database transaction uncommitted,
+/// which rolls it back and releases the account.
 /// </summary>
 /// <remarks>
-/// Saving and publishing are two separate writes (dual write): Dapr does not make them atomic. If the
-/// publish fails after the commit, the transaction stays registered and its analysis never runs; the
-/// failure is only logged. A transactional outbox would close this gap and is deliberately not built yet.
+/// Nothing is sent from here. The message is committed with the transaction and published by the outbox
+/// dispatcher, so there is no second write that could fail after the commit (no dual write).
 /// </remarks>
 public sealed class CreateTransactionHandler(
     IAccountRepository accounts,
     ITransactionRepository transactions,
     IAnalysisRepository analyses,
+    IOutbox outbox,
     IUnitOfWork unitOfWork,
-    IAnalysisRequestPublisher publisher,
     IOptions<AnalysisOptions> analysisOptions,
-    TimeProvider timeProvider,
-    ILogger<CreateTransactionHandler> logger)
+    TimeProvider timeProvider)
 {
     public async Task<CreateTransactionResult> HandleAsync(
         Guid tenantId, CreateTransactionCommand command, CancellationToken cancellationToken)
@@ -85,6 +83,7 @@ public sealed class CreateTransactionHandler(
 
         transactions.Add(transaction);
         analyses.AddRequest(request);
+        outbox.Add(AnalysisRequestedV1.Topic, AnalysisRequestedV1.From(tenantId, account.CustomerId, transaction, profile, request));
 
         try
         {
@@ -92,35 +91,13 @@ public sealed class CreateTransactionHandler(
         }
         catch (UniqueConstraintViolationException)
         {
-            // The other keys of the two rows are freshly generated ids, so the only unique constraint
+            // The other keys of the new rows are freshly generated ids, so the only unique constraint
             // that client input can hit is (account_id, external_transaction_id).
             return new CreateTransactionResult.DuplicateExternalTransactionId();
         }
 
         await dbTransaction.CommitAsync(cancellationToken);
 
-        // Published only after the commit, so the worker never sees a transaction that was rolled back.
-        await PublishAsync(AnalysisRequestedV1.From(tenantId, account.CustomerId, transaction, profile, request));
-
         return new CreateTransactionResult.Created(transaction.Id);
-    }
-
-    private async Task PublishAsync(AnalysisRequestedV1 message)
-    {
-        try
-        {
-            // Not cancelled with the HTTP request: the transaction is already committed, so a client
-            // that disconnects now must not also cancel the analysis.
-            await publisher.PublishAsync(message, CancellationToken.None);
-        }
-        catch (Exception ex)
-        {
-            // Deliberately any exception: the transaction is committed, so nothing that happens now may
-            // turn the client's 201 into an error and invite a retry that would only get a 409.
-            logger.LogError(ex,
-                "Transaction {TransactionId} was registered, but analysis request {AnalysisId} was not published; " +
-                "the transaction will stay without an analysis.",
-                message.TransactionId, message.AnalysisId);
-        }
     }
 }

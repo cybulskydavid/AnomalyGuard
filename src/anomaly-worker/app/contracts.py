@@ -6,10 +6,10 @@ tests/contracts at the repository root and are checked by the tests on both side
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 ANALYSIS_REQUESTED_TOPIC = "transaction.analysis-requested.v1"
@@ -21,31 +21,37 @@ class Contract(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, frozen=True, extra="ignore")
 
 
+# The constraints repeat what the .NET API guarantees for the data it sends (see the domain model).
+# A message that breaks them was not produced by that code, so it is rejected instead of scored.
+NonNegativeInt = Annotated[int, Field(ge=0)]
+NonNegativeDecimal = Annotated[Decimal, Field(ge=0)]
+
+
 class TransactionData(Contract):
-    amount: Decimal
-    currency: str
+    amount: Annotated[Decimal, Field(gt=0, decimal_places=2)]
+    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
     merchant_id: str
     merchant_category: str | None = None
     occurred_at: datetime
 
 
 class ContextData(Contract):
-    schema_version: int
-    transactions_last5_minutes: int
-    transactions_last_hour: int
-    transactions_last24_hours: int
-    amount_spent_today_same_currency: Decimal
-    minutes_since_last_transaction: float | None
+    schema_version: Literal[1]  # the snapshot fields below are version 1; a new version needs new code
+    transactions_last5_minutes: NonNegativeInt
+    transactions_last_hour: NonNegativeInt
+    transactions_last24_hours: NonNegativeInt
+    amount_spent_today_same_currency: NonNegativeDecimal
+    minutes_since_last_transaction: Annotated[float, Field(ge=0)] | None
     is_new_merchant: bool
     calculated_at: datetime
 
 
 class ProfileData(Contract):
     profile_id: UUID
-    version: int
-    median_amount: Decimal
-    average_amount: Decimal
-    average_daily_transactions: float
+    version: Annotated[int, Field(ge=1)]
+    median_amount: NonNegativeDecimal
+    average_amount: NonNegativeDecimal
+    average_daily_transactions: Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
 class AnalysisRequestedV1(Contract):
