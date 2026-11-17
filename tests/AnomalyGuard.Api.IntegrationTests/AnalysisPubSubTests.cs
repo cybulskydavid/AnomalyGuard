@@ -3,10 +3,16 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using AnomalyGuard.Api.Application.Abstractions.Persistence;
 using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Transactions;
+using AnomalyGuard.Api.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace AnomalyGuard.Api.IntegrationTests;
 
@@ -68,28 +74,28 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
         }
     };
 
+    /// <summary>The CloudEvent the Dapr sidecar wraps <paramref name="data"/> in.</summary>
+    private static string CloudEvent(JsonNode? data) => new JsonObject
+    {
+        ["specversion"] = "1.0",
+        ["id"] = Guid.NewGuid().ToString(),
+        ["type"] = "com.dapr.event.sent",
+        ["source"] = "anomaly-worker",
+        ["topic"] = TransactionAnalyzedV1.Topic,
+        ["pubsubname"] = "eventbus",
+        ["datacontenttype"] = "application/json",
+        ["data"] = data
+    }.ToJsonString();
+
+    private Task<HttpResponseMessage> PostEventAsync(string body, HttpClient? client = null) =>
+        (client ?? factory.CreateClient()).PostAsync(Endpoint, new StringContent(body, Encoding.UTF8, "application/cloudevents+json"));
+
     /// <summary>Delivers <paramref name="data"/> the way the Dapr sidecar does and returns the status it got back.</summary>
-    private async Task<string> DeliverAsync(JsonNode? data)
-    {
-        var cloudEvent = new JsonObject
-        {
-            ["specversion"] = "1.0",
-            ["id"] = Guid.NewGuid().ToString(),
-            ["type"] = "com.dapr.event.sent",
-            ["source"] = "anomaly-worker",
-            ["topic"] = TransactionAnalyzedV1.Topic,
-            ["pubsubname"] = "eventbus",
-            ["datacontenttype"] = "application/json",
-            ["data"] = data
-        };
+    private Task<string> DeliverAsync(JsonNode? data, HttpClient? client = null) => DeliverRawAsync(CloudEvent(data), client);
 
-        return await DeliverRawAsync(cloudEvent.ToJsonString());
-    }
-
-    private async Task<string> DeliverRawAsync(string body)
+    private async Task<string> DeliverRawAsync(string body, HttpClient? client = null)
     {
-        var response = await factory.CreateClient().PostAsync(
-            Endpoint, new StringContent(body, Encoding.UTF8, "application/cloudevents+json"));
+        var response = await PostEventAsync(body, client);
 
         // Every outcome the app decides on is a 200; only an unexpected failure may be a 500 (= retry).
         Assert.Equal(HttpStatusCode.OK, response.StatusCode);
@@ -196,10 +202,152 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
         var transactionId = await RegisterAsync(tenantId, accountId);
         var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
 
-        var statuses = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => DeliverAsync(result.DeepClone())));
+        // Both copies are held right after finding no analysis, so both go on to insert and the primary
+        // key has to decide; Task.WhenAll alone would not guarantee that they overlap there.
+        var barrier = new TestBarrier(participants: 2);
+        using var host = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddScoped<IAnalysisRepository>(provider => new AnalysisRepositoryWithBarrier(
+                ActivatorUtilities.CreateInstance<AnalysisRepository>(provider), barrier))));
+        var client = host.CreateClient();
 
-        Assert.All(statuses, status => Assert.Equal("SUCCESS", status));
+        var statuses = await Task.WhenAll(
+            DeliverAsync(result.DeepClone(), client), DeliverAsync(result.DeepClone(), client));
+
+        Assert.Equal(2, barrier.Arrived);
+        Assert.Equal(["SUCCESS", "SUCCESS"], statuses);
         Assert.Equal(1, await CountAnalysesAsync(transactionId));
+    }
+
+    [Fact]
+    public async Task Failed_insert_of_the_analysis_is_not_acknowledged_and_the_redelivery_completes_it()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var transactionId = await RegisterAsync(tenantId, accountId);
+        var result = ResultFor(await factory.AnalysisRequestedFor(transactionId));
+
+        // Every insert into analyses fails while this constraint exists (NOT VALID: existing rows are not checked).
+        await factory.WithDbContextAsync(db => db.Database.ExecuteSqlRawAsync(
+            "ALTER TABLE analyses ADD CONSTRAINT test_reject_inserts CHECK (false) NOT VALID"));
+        try
+        {
+            var failed = await PostEventAsync(CloudEvent(result.DeepClone()));
+
+            // Not a 2xx: Dapr treats it as "retry", so the message is not lost.
+            Assert.Equal(HttpStatusCode.InternalServerError, failed.StatusCode);
+            Assert.Equal(0, await CountAnalysesAsync(transactionId));
+        }
+        finally
+        {
+            await factory.WithDbContextAsync(db => db.Database.ExecuteSqlRawAsync(
+                "ALTER TABLE analyses DROP CONSTRAINT test_reject_inserts"));
+        }
+
+        Assert.Equal("SUCCESS", await DeliverAsync(result.DeepClone()));
+        Assert.Equal(1, await CountAnalysesAsync(transactionId));
+    }
+
+    [Fact]
+    public async Task Request_accepted_by_the_broker_but_not_marked_as_sent_goes_out_again_unchanged()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var transactionId = await RegisterAsync(tenantId, accountId);
+
+        // The broker accepts the message, then the round's database connection dies before it commits.
+        var terminated = 0L;
+        factory.Publisher.AfterPublish = payload =>
+        {
+            if (payload.Contains(transactionId.ToString()))
+                terminated = TerminateConnectionsInTransaction();
+        };
+        try
+        {
+            await Assert.ThrowsAnyAsync<Exception>(() => factory.PublishOutboxAsync());
+        }
+        finally
+        {
+            factory.Publisher.AfterPublish = null;
+        }
+        Assert.Equal(1, terminated);
+
+        // Still unsent, and not counted as a failed publish: it was the commit that failed.
+        var row = await factory.WithDbContextAsync(async db =>
+            (await db.OutboxMessages.AsNoTracking().ToListAsync()).Single(m => m.Payload.Contains(transactionId.ToString())));
+        Assert.Null(row.PublishedAt);
+        Assert.Equal(0, row.FailedAttempts);
+
+        // The next round sends it again, byte for byte: same eventId, same analysisId.
+        await factory.PublishOutboxAsync();
+        var copies = factory.Publisher.Published
+            .Where(m => m.Payload.Contains(transactionId.ToString())).Select(m => m.Payload).ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.Equal(copies[0], copies[1]);
+        var request = JsonSerializer.Deserialize<AnalysisRequestedV1>(copies[1], ContractJson.Options)!;
+        var stored = await factory.WithDbContextAsync(db =>
+            db.AnalysisRequests.AsNoTracking().SingleAsync(r => r.TransactionId == transactionId));
+        Assert.Equal(stored.AnalysisId, request.AnalysisId);
+
+        // The worker analyses both copies; the API keeps one analysis.
+        foreach (var copy in copies)
+        {
+            var result = ResultFor(JsonSerializer.Deserialize<AnalysisRequestedV1>(copy, ContractJson.Options)!);
+            Assert.Equal("SUCCESS", await DeliverAsync(result));
+        }
+        Assert.Equal(1, await CountAnalysesAsync(transactionId));
+    }
+
+    /// <summary>
+    /// Kills the connection of the outbox round, which sits inside its transaction while it publishes.
+    /// Tests of one class run one after another, so it is the only such connection.
+    /// </summary>
+    private long TerminateConnectionsInTransaction()
+    {
+        using var connection = new NpgsqlConnection(factory.ConnectionString);
+        connection.Open();
+        using var command = new NpgsqlCommand(
+            """
+            SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity
+            WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle in transaction'
+            """, connection);
+        return (long)command.ExecuteScalar()!;
+    }
+
+    [Fact]
+    public async Task Request_keeps_its_profile_and_model_after_a_new_profile_version_takes_over()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var v1 = await AddProfileAsync(accountId);
+        var transactionId = await RegisterAsync(tenantId, accountId);
+
+        // Version 2 takes over before the request has even been sent.
+        var v2 = BehavioralProfile.Create(Guid.NewGuid(), accountId, 2, 900m, 950m, 9.9, Now.AddDays(-30), Now, Now);
+        await factory.WithDbContextAsync(async db =>
+        {
+            (await db.BehavioralProfiles.SingleAsync(p => p.Id == v1.Id)).Retire();
+            db.BehavioralProfiles.Add(v2);
+            return await db.SaveChangesAsync();
+        });
+
+        await factory.PublishOutboxAsync();
+        var sent = JsonSerializer.Deserialize<AnalysisRequestedV1>(
+            factory.Publisher.Published.Single(m => m.Payload.Contains(transactionId.ToString())).Payload,
+            ContractJson.Options)!;
+        Assert.Equal(v1.Id, sent.BehavioralProfile?.ProfileId);
+        Assert.Equal(1, sent.BehavioralProfile?.Version);
+        Assert.Equal(120m, sent.BehavioralProfile?.MedianAmount);
+
+        // A result based on the new version is not the result of this request.
+        var basedOnV2 = ResultFor(sent);
+        basedOnV2["behavioralProfileId"] = v2.Id;
+        Assert.Equal("DROP", await DeliverAsync(basedOnV2));
+
+        // The configured model has changed too by the time the result arrives; the request keeps its own.
+        using var reconfigured = factory.WithWebHostBuilder(b => b.UseSetting("Analysis:ModelVersion", "rules-v1"));
+        Assert.Equal("SUCCESS", await DeliverAsync(ResultFor(sent), reconfigured.CreateClient()));
+
+        var analysis = await factory.WithDbContextAsync(db =>
+            db.Analyses.AsNoTracking().SingleAsync(a => a.TransactionId == transactionId));
+        Assert.Equal(v1.Id, analysis.BehavioralProfileId);
+        Assert.Equal("rules-v0", analysis.ModelVersion);
     }
 
     public static TheoryData<string> ResultsThatDoNotMatchTheRequest => new()

@@ -23,7 +23,7 @@ public sealed class ConfigurationTests(AnomalyGuardApiFactory factory) : IClassF
             amount = 10m,
             currency = "PLN",
             merchantId = "merchant-1",
-            occurredAt = DateTimeOffset.UtcNow
+            occurredAt = AnomalyGuardApiFactory.Start
         });
         response.EnsureSuccessStatusCode();
         var transactionId = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("transactionId").GetGuid();

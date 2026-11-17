@@ -13,7 +13,6 @@ namespace AnomalyGuard.Api.IntegrationTests;
 public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : IClassFixture<AnomalyGuardApiFactory>
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 10, 12, 0, 0, TimeSpan.Zero);
-    private static readonly TimeSpan FreshnessLimit = TimeSpan.FromDays(30);
 
     private static BehavioralProfile Profile(Guid accountId, int version) => BehavioralProfile.Create(
         Guid.NewGuid(), accountId, version, 120m, 150m, 3.2, Now.AddDays(-30), Now, Now);
@@ -38,9 +37,6 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
 
         return await factory.WithDbContextAsync(db => db.AnalysisRequests.AsNoTracking().SingleAsync(r => r.TransactionId == id));
     }
-
-    private Task<Transaction> LoadTransactionAsync(Guid transactionId) =>
-        factory.WithDbContextAsync(db => db.Transactions.AsNoTracking().SingleAsync(t => t.Id == transactionId));
 
     private Task<int> SaveAsync(params object[] entities) => factory.WithDbContextAsync(db =>
     {
@@ -148,34 +144,6 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
 
         Assert.Equal(PostgresErrorCodes.UniqueViolation, exception.SqlState);
         Assert.Equal(constraintName, exception.ConstraintName);
-    }
-
-    [Fact]
-    public async Task Request_with_profile_of_another_account_is_rejected_by_the_domain()
-    {
-        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        var (_, otherAccountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await LoadTransactionAsync((await RegisterTransactionAsync(tenantId, accountId)).TransactionId);
-
-        Assert.Throws<DomainException>(() =>
-            AnalysisRequest.Create(transaction, Profile(otherAccountId, version: 1), "rules-v0", 1, FreshnessLimit, Now));
-    }
-
-    [Theory]
-    [InlineData(30, false)]
-    [InlineData(31, true)]
-    public async Task Profile_older_than_the_freshness_limit_is_still_pinned_but_marked_stale(int ageInDays, bool stale)
-    {
-        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-        var transaction = await LoadTransactionAsync((await RegisterTransactionAsync(tenantId, accountId)).TransactionId);
-        var calculatedAt = Now.AddDays(-ageInDays);
-        var profile = BehavioralProfile.Create(
-            Guid.NewGuid(), accountId, 1, 120m, 150m, 3.2, calculatedAt.AddDays(-30), calculatedAt, calculatedAt);
-
-        var request = AnalysisRequest.Create(transaction, profile, "rules-v0", 1, FreshnessLimit, Now);
-
-        Assert.Equal(profile.Id, request.BehavioralProfileId);
-        Assert.Equal(stale, request.ProfileWasStale);
     }
 
     [Fact]

@@ -17,8 +17,8 @@ public sealed class RecordingMessagePublisher : IMessagePublisher
     /// <summary>Optional pause per publish, to make concurrent dispatcher rounds overlap.</summary>
     public TimeSpan Delay { get; set; }
 
-    /// <summary>Called after every successful publish, e.g. to cancel the round from the outside.</summary>
-    public Action? AfterPublish { get; set; }
+    /// <summary>Called with the payload after every successful publish, e.g. to break the round from the outside.</summary>
+    public Action<string>? AfterPublish { get; set; }
 
     public IReadOnlyCollection<(string Topic, string Payload)> Published => _published;
 
@@ -34,7 +34,7 @@ public sealed class RecordingMessagePublisher : IMessagePublisher
             throw new PublishException("Simulated sidecar outage.");
 
         _published.Enqueue((topic, payload));
-        AfterPublish?.Invoke();
+        AfterPublish?.Invoke(payload);
     }
 
     /// <summary>How often a message containing <paramref name="id"/> was published.</summary>

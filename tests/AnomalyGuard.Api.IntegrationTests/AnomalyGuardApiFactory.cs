@@ -11,6 +11,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Time.Testing;
 using Testcontainers.PostgreSql;
 
 namespace AnomalyGuard.Api.IntegrationTests;
@@ -19,12 +20,26 @@ namespace AnomalyGuard.Api.IntegrationTests;
 /// Runs the real API against a throwaway PostgreSQL container; migrations are applied at startup.
 /// The outbox dispatcher is off: tests read the outbox directly or publish it with
 /// <see cref="PublishOutboxAsync"/>, which sends to <see cref="Publisher"/> instead of a Dapr sidecar.
+/// The app's clock is <see cref="Clock"/>, not the system clock.
 /// </summary>
 public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
 
     public RecordingMessagePublisher Publisher { get; } = new();
+
+    /// <summary>The time at which <see cref="Clock"/> starts.</summary>
+    public static readonly DateTimeOffset Start = new(2026, 11, 10, 12, 0, 0, TimeSpan.Zero);
+
+    /// <summary>
+    /// The app's clock. It starts at <see cref="Start"/> and moves 1 ms on every read, so every
+    /// timestamp the app takes (e.g. ReceivedAt, taken under the account lock) is unique and ordered
+    /// like the reads, whatever the machine's clock resolution or date. Tests move it on with Advance.
+    /// </summary>
+    public FakeTimeProvider Clock { get; } = new(Start) { AutoAdvanceAmount = TimeSpan.FromMilliseconds(1) };
+
+    /// <summary>Connection string of the test database, for tests that act on PostgreSQL directly.</summary>
+    public string ConnectionString => _postgres.GetConnectionString();
 
     public Task InitializeAsync() => _postgres.StartAsync();
 
@@ -39,9 +54,11 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:AnomalyGuard", _postgres.GetConnectionString());
         builder.UseSetting("Outbox:DispatcherEnabled", "false");
-        // A failed message is retried after 0.1 s instead of 5 s, so tests can wait for the retry.
-        builder.UseSetting("Outbox:RetryDelay", "00:00:00.1");
-        builder.ConfigureTestServices(services => services.AddSingleton<IMessagePublisher>(Publisher));
+        builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<IMessagePublisher>(Publisher);
+            services.AddSingleton<TimeProvider>(Clock);
+        });
     }
 
     public HttpClient CreateClientFor(Guid tenantId)
@@ -83,7 +100,7 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         var tenantId = Guid.NewGuid();
         var customerId = Guid.NewGuid();
         var accountId = Guid.NewGuid();
-        var now = DateTimeOffset.UtcNow;
+        var now = Start;
 
         await WithDbContextAsync(async db =>
         {

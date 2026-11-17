@@ -20,7 +20,7 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
             amount = 10m,
             currency = "PLN",
             merchantId = "merchant-1",
-            occurredAt = DateTimeOffset.UtcNow
+            occurredAt = AnomalyGuardApiFactory.Start
         });
         Assert.Equal(HttpStatusCode.Created, response.StatusCode);
         return (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("transactionId").GetGuid();
@@ -42,19 +42,9 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         factory.Publisher.AfterPublish = null;
         while (await factory.WithDbContextAsync(db => db.OutboxMessages.AnyAsync(m => m.PublishedAt == null)))
         {
+            // A message failed by an earlier test is due again only after its retry delay.
+            factory.Clock.Advance(TimeSpan.FromMinutes(1));
             await factory.PublishOutboxAsync();
-            await Task.Delay(50); // a message failed by an earlier test becomes due again after its backoff
-        }
-    }
-
-    /// <summary>Runs rounds until <paramref name="transactionId"/> has been published, or gives up after a few seconds.</summary>
-    private async Task PublishUntilSentAsync(Guid transactionId)
-    {
-        var deadline = DateTime.UtcNow.AddSeconds(5);
-        while (factory.Publisher.TimesPublished(transactionId) == 0 && DateTime.UtcNow < deadline)
-        {
-            await factory.PublishOutboxAsync();
-            await Task.Delay(50);
         }
     }
 
@@ -95,10 +85,13 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         Assert.Null(failed.PublishedAt);
         Assert.Equal(1, failed.FailedAttempts);
         Assert.Equal("Simulated sidecar outage.", failed.LastError);
-        Assert.True(failed.NextAttemptAt > failed.CreatedAt);
 
-        // The sidecar is back: once the retry is due, the same message goes out, once.
-        await PublishUntilSentAsync(transactionId);
+        // The sidecar is back, but the retry is not due yet: nothing goes out before its time.
+        Assert.Equal(new OutboxRound(0, Failed: false), await factory.PublishOutboxAsync());
+
+        // Once the first retry delay (5 s) has passed, the same message goes out, once.
+        factory.Clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(new OutboxRound(1, Failed: false), await factory.PublishOutboxAsync());
         Assert.Equal(1, factory.Publisher.TimesPublished(transactionId));
     }
 
@@ -115,8 +108,11 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         {
             // The refused message is the oldest, so it comes first and stops the first round.
             Assert.Equal(new OutboxRound(0, Failed: true), await factory.PublishOutboxAsync());
-            // Its next attempt is now later than the other message's, so that one goes first from now on.
-            await PublishUntilSentAsync(behind);
+            // It is pushed back, so the next round sends the message behind it.
+            Assert.Equal(new OutboxRound(1, Failed: false), await factory.PublishOutboxAsync());
+            // Once its retry is due it is tried again, and still refused, without holding anything up.
+            factory.Clock.Advance(TimeSpan.FromSeconds(5));
+            Assert.Equal(new OutboxRound(0, Failed: true), await factory.PublishOutboxAsync());
         }
         finally
         {
@@ -125,7 +121,7 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
 
         Assert.Equal(1, factory.Publisher.TimesPublished(behind));
         Assert.Equal(0, factory.Publisher.TimesPublished(refused));
-        Assert.True((await OutboxRowAsync(refused)).FailedAttempts >= 1);
+        Assert.Equal(2, (await OutboxRowAsync(refused)).FailedAttempts);
     }
 
     [Fact]
@@ -140,7 +136,7 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         // The host stops right after the second message was accepted by the broker.
         using var shutdown = new CancellationTokenSource();
         var sent = 0;
-        factory.Publisher.AfterPublish = () =>
+        factory.Publisher.AfterPublish = _ =>
         {
             if (++sent == 2)
                 shutdown.Cancel();

@@ -3,7 +3,11 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using AnomalyGuard.Api.Application.Abstractions.Persistence;
+using AnomalyGuard.Api.Infrastructure.Persistence;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AnomalyGuard.Api.IntegrationTests;
 
@@ -188,30 +192,37 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
     [Fact]
     public async Task Concurrent_registrations_on_one_account_see_each_other()
     {
-        const int rounds = 5, parallel = 12;
-        for (var round = 0; round < rounds; round++)
+        const int parallel = 8;
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        // Every request is held right before it locks the account until all of them have started their
+        // database transactions, so they really compete for the lock at the same time.
+        var barrier = new TestBarrier(parallel);
+        using var host = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddScoped<IAccountRepository>(provider => new AccountRepositoryWithBarrier(
+                ActivatorUtilities.CreateInstance<AccountRepository>(provider), barrier))));
+        var client = host.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", tenantId.ToString());
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, parallel).Select(i =>
+            client.PostAsJsonAsync("/transactions", Request(accountId, Noon.AddSeconds(i)))));
+
+        Assert.Equal(parallel, barrier.Arrived);
+        Assert.All(responses, response => Assert.Equal(HttpStatusCode.Created, response.StatusCode));
+
+        // ReceivedAt is read under the lock from the test clock, which moves on with every read, so its
+        // order is the order in which the lock was granted, whatever the machine's clock does. Each
+        // context must count exactly the transactions registered before it that also occurred earlier.
+        var stored = await factory.WithDbContextAsync(db => db.Transactions.AsNoTracking()
+            .Where(t => t.AccountId == accountId).ToListAsync());
+        Assert.Equal(parallel, stored.Count);
+        Assert.Equal(parallel, stored.Select(t => t.ReceivedAt).Distinct().Count());
+        foreach (var transaction in stored)
         {
-            var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
-            var client = factory.CreateClientFor(tenantId);
-
-            var responses = await Task.WhenAll(Enumerable.Range(0, parallel).Select(i =>
-                client.PostAsJsonAsync("/transactions", Request(accountId, Noon.AddSeconds(i)))));
-
-            Assert.All(responses, response => Assert.Equal(HttpStatusCode.Created, response.StatusCode));
-
-            // Requests are registered one at a time in arrival order (ReceivedAt). Each context must count
-            // exactly the transactions that were registered before it and occurred earlier.
-            var stored = await factory.WithDbContextAsync(db => db.Transactions.AsNoTracking()
-                .Where(t => t.AccountId == accountId).ToListAsync());
-            Assert.Equal(parallel, stored.Count);
-            Assert.Equal(parallel, stored.Select(t => t.ReceivedAt).Distinct().Count());
-            foreach (var transaction in stored)
-            {
-                var visible = stored.Count(other =>
-                    other.ReceivedAt < transaction.ReceivedAt && other.OccurredAt < transaction.OccurredAt);
-                Assert.Equal(visible, transaction.Context.TransactionsLastHour);
-                Assert.Equal(visible == 0, transaction.Context.IsNewMerchant);
-            }
+            var visible = stored.Count(other =>
+                other.ReceivedAt < transaction.ReceivedAt && other.OccurredAt < transaction.OccurredAt);
+            Assert.Equal(visible, transaction.Context.TransactionsLastHour);
+            Assert.Equal(visible == 0, transaction.Context.IsNewMerchant);
         }
     }
 
