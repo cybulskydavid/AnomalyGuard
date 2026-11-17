@@ -1,0 +1,10 @@
+# Overrides for the end-to-end test (tests/e2e/run_e2e.py). The test runs this stack as its own Compose
+# project (-p anomaly-guard-e2e) with its own containers, network and volumes, so a running demo stack
+# and its data are left alone. Only the API is published, on a different port.
+services:
+  anomaly-api:
+    ports: !override
+      - "127.0.0.1:5262:8080"
+
+  postgres:
+    ports: !reset []
