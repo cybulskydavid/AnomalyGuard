@@ -12,7 +12,9 @@ namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 public sealed class EfOutbox(AnomalyGuardDbContext dbContext, TimeProvider timeProvider) : IOutbox
 {
     public void Add<TMessage>(string topic, TMessage message) =>
-        // Serialised now, so the stored row is exactly what will be published, even after a code change.
+        // Serialised now, so the stored row carries the message as it was when the data was saved, even
+        // if the contract classes change before it is sent. (jsonb normalises key order and whitespace;
+        // the JSON content is the same, and the sidecar re-serialises it into the CloudEvent anyway.)
         dbContext.OutboxMessages.Add(OutboxMessage.Create(
             topic, JsonSerializer.Serialize(message, ContractJson.Options), timeProvider.GetUtcNow()));
 }

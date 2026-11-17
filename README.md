@@ -78,9 +78,10 @@ $c stop anomaly-worker-dapr anomaly-worker
 $c exec redis redis-cli XINFO GROUPS transaction.analysis-requested.v1   # "lag" = waiting messages
 $c start anomaly-worker anomaly-worker-dapr
 
-# API sidecar down: the request waits in the outbox and is sent when the sidecar is back.
+# API sidecar down: the request waits in the outbox and is sent when the sidecar is back
+# (at its next attempt: retries are 5, 10, 20, 40 s apart, then every minute).
 $c stop anomaly-api-dapr
-# ...POST a transaction: 201; the API log shows a failed attempt every 5 s...
+# ...POST a transaction: 201; the API log shows the failed attempts...
 $c exec postgres psql -U postgres -d anomaly_guard -c \
   "SELECT topic, failed_attempts, last_error FROM outbox_messages WHERE published_at IS NULL"
 $c start anomaly-api-dapr
@@ -114,10 +115,10 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 ## Design notes
 
 - **Context snapshot.** Each transaction stores a snapshot of the account's earlier activity (counts over 5 minutes, 1 hour and 24 hours, today's spending, time since the last transaction, new merchant or not). It never changes and is the model's input.
-- **Outbox.** The analysis request is saved as an outbox message in the same database transaction as the transaction itself, and a background dispatcher publishes it (every second, oldest first, `FOR UPDATE SKIP LOCKED` so several API instances can run it). So a registered transaction can no longer lose its request, whatever happens to the sidecar. Dapr's own outbox only works with its state store API, not with EF Core, so this one is written by hand.
+- **Outbox.** The analysis request is saved as an outbox message in the same database transaction as the transaction itself, and a background dispatcher publishes it (every second, `FOR UPDATE SKIP LOCKED` so several API instances can run it). A message that fails waits 5 s, then twice as long after each further failure (up to 1 minute), and moves behind the other messages, so it cannot block them. So a registered transaction can no longer lose its request, whatever happens to the sidecar. Dapr's own outbox only works with its state store API, not with EF Core, so this one is written by hand.
 - **Pinned request.** The profile and model are chosen when the transaction is registered and stored with it, so a repeated request is always analysed the same way.
 - **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried.
-- **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
+- **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times or 60 s in total, whichever comes first (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
 - **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`.
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 

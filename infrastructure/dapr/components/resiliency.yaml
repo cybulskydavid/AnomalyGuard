@@ -11,7 +11,9 @@ spec:
     retries:
       delivery:
         # Every 5 s, at most 10 times: rides out a restart of the database or of the other app.
-        # The component's processingTimeout (pubsub.yaml) caps the whole attempt, so 10 x 5 s must fit in it.
+        # The component's processingTimeout (pubsub.yaml, 60 s) caps the whole series, attempts included:
+        # when each attempt fails fast, all 10 retries fit; when attempts hang (e.g. a 15 s database
+        # connection timeout), fewer happen before the message goes to the dead-letter topic.
         policy: constant
         duration: 5s
         maxRetries: 10
