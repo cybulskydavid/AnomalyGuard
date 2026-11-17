@@ -1,7 +1,7 @@
 """End-to-end test of the real stack: both apps, their Dapr sidecars, PostgreSQL and Redis.
 
 Unlike the .NET and Python test suites, nothing is faked here: messages go through the sidecars and
-Redis Streams. Run from the repository root (needs Docker; Python standard library only):
+Redis Streams, and the preview through Dapr Service Invocation. Run from the repository root (needs Docker; Python standard library only):
 
     python3 tests/e2e/run_e2e.py          # start, test, tear down
     python3 tests/e2e/run_e2e.py --keep   # leave the stack running afterwards, for inspection
@@ -12,6 +12,7 @@ after a time limit; there are no fixed sleeps.
 """
 
 import json
+import pathlib
 import subprocess
 import sys
 import time
@@ -25,6 +26,7 @@ COMPOSE = [
     "-f", "infrastructure/compose.yaml", "-f", "infrastructure/compose.e2e.yaml",
 ]
 API = "http://127.0.0.1:5262"
+CONTRACTS = pathlib.Path(__file__).resolve().parents[1] / "contracts"
 TENANT = "33333333-3333-4333-8333-333333333333"   # demo tenant A, seeded at startup
 ACCOUNT = "55555555-5555-4555-8555-555555555555"  # its account, which has a behavioral profile
 
@@ -52,17 +54,23 @@ def wait_until(description: str, condition, timeout_seconds: float):
 
 
 def request(method: str, path: str, body: dict | None = None) -> tuple[int, dict | None]:
+    status, body, _ = timed_request(method, path, body)
+    return status, body
+
+
+def timed_request(method: str, path: str, body: dict | None = None) -> tuple[int, dict | None, float]:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         API + path, data=data, method=method,
         headers={"X-Tenant-Id": TENANT, "Content-Type": "application/json"},
     )
+    started = time.monotonic()
     try:
-        with urllib.request.urlopen(req, timeout=10) as response:
+        with urllib.request.urlopen(req, timeout=30) as response:
             content = response.read()
-            return response.status, json.loads(content) if content else None
+            return response.status, json.loads(content) if content else None, time.monotonic() - started
     except urllib.error.HTTPError as error:
-        return error.code, None
+        return error.code, None, time.monotonic() - started
 
 
 def sql(query: str) -> str:
@@ -110,6 +118,23 @@ def consumer_lag(topic: str, group: str) -> int:
     return int(group_info.get("lag") or 0)
 
 
+def preview() -> tuple[int, dict | None, float]:
+    return timed_request("POST", "/analysis/preview", json.loads((CONTRACTS / "analysis-preview.request.json").read_text()))
+
+
+def row_counts() -> str:
+    return sql("SELECT (SELECT count(*) FROM transactions)||'/'||(SELECT count(*) FROM analyses)"
+               "||'/'||(SELECT count(*) FROM outbox_messages)")
+
+
+def scenario_preview_answers_and_stores_nothing() -> None:
+    before = row_counts()
+    status, body, _ = wait_until("a preview answer", lambda: (r := preview())[0] == 200 and r, 30)
+    expected = json.loads((CONTRACTS / "analysis-preview.response.json").read_text())
+    assert body == expected, f"preview answered {body}"
+    assert row_counts() == before, "the preview must not store anything"
+
+
 def scenario_analysis_arrives() -> None:
     transaction_id = register_transaction()
     analysis = wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
@@ -119,7 +144,13 @@ def scenario_analysis_arrives() -> None:
 
 
 def scenario_worker_offline() -> None:
+    """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
+
+    status, _, seconds = preview()
+    assert status in (503, 504), f"preview with the worker down answered {status}"
+    assert seconds < 5, f"preview with the worker down took {seconds:.1f} s; the limit is 3 s"
+
     transaction_id = register_transaction("100.00")
 
     # The request has left the outbox and is waiting in Redis for the worker's consumer group.
@@ -133,6 +164,8 @@ def scenario_worker_offline() -> None:
     compose("start", "anomaly-worker", "anomaly-worker-dapr")
     wait_until("the analysis after the worker is back", lambda: analysis_of(transaction_id), 120)
     assert count_analyses(transaction_id) == 1
+    # The API's sidecar may still know the worker's old address for a few seconds.
+    wait_until("the preview to work again", lambda: preview()[0] == 200, 60)
 
 
 def scenario_duplicate_result() -> None:
@@ -151,7 +184,12 @@ def scenario_duplicate_result() -> None:
 
 def main() -> int:
     keep = "--keep" in sys.argv
-    scenarios = [scenario_analysis_arrives, scenario_worker_offline, scenario_duplicate_result]
+    scenarios = [
+        scenario_preview_answers_and_stores_nothing,
+        scenario_analysis_arrives,
+        scenario_worker_offline,
+        scenario_duplicate_result,
+    ]
     failed = False
     try:
         print("Starting the stack (project anomaly-guard-e2e, API on port 5262)...", flush=True)
