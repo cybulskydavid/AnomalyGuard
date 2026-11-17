@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using AnomalyGuard.Api.Infrastructure.Messaging;
 using Microsoft.Extensions.Options;
@@ -81,6 +82,39 @@ public sealed class DaprPublisherTests
         {
             length = 0;
             return false;
+        }
+    }
+
+    [Fact]
+    public async Task Cancellation_by_the_caller_is_not_reported_as_a_failed_publish()
+    {
+        var sidecar = new StubSidecar(_ => new HttpResponseMessage(HttpStatusCode.NoContent));
+        using var cancelled = new CancellationTokenSource();
+        await cancelled.CancelAsync();
+
+        var exception = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            PublisherFor(sidecar).PublishAsync(Topic, Payload, cancelled.Token));
+
+        Assert.IsNotType<PublishException>(exception);
+    }
+
+    [Fact]
+    public async Task Sidecar_that_does_not_answer_in_time_is_reported()
+    {
+        var hanging = new HangingSidecar();
+        var publisher = new DaprPublisher(
+            new HttpClient(hanging) { BaseAddress = Settings.HttpEndpoint, Timeout = TimeSpan.FromMilliseconds(100) },
+            Options.Create(Settings));
+
+        await Assert.ThrowsAsync<PublishException>(() => publisher.PublishAsync(Topic, Payload, CancellationToken.None));
+    }
+
+    private sealed class HangingSidecar : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new UnreachableException();
         }
     }
 

@@ -39,6 +39,8 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:AnomalyGuard", _postgres.GetConnectionString());
         builder.UseSetting("Outbox:DispatcherEnabled", "false");
+        // A failed message is retried after 0.1 s instead of 5 s, so tests can wait for the retry.
+        builder.UseSetting("Outbox:RetryDelay", "00:00:00.1");
         builder.ConfigureTestServices(services => services.AddSingleton<IMessagePublisher>(Publisher));
     }
 
@@ -69,10 +71,10 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
     }
 
     /// <summary>Runs one dispatcher round, as the background service would.</summary>
-    public async Task<OutboxRound> PublishOutboxAsync(int batchSize = 1000)
+    public async Task<OutboxRound> PublishOutboxAsync(int batchSize = 1000, CancellationToken cancellationToken = default)
     {
         await using var scope = Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<OutboxPublisher>().PublishPendingAsync(batchSize, CancellationToken.None);
+        return await scope.ServiceProvider.GetRequiredService<OutboxPublisher>().PublishPendingAsync(batchSize, cancellationToken);
     }
 
     /// <summary>A fresh tenant + customer + account, so tests do not share history.</summary>

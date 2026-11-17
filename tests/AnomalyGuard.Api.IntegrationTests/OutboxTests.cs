@@ -27,19 +27,35 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
     }
 
     /// <summary>The outbox row carrying the request of <paramref name="transactionId"/>.</summary>
-    private Task<(DateTimeOffset? PublishedAt, int FailedAttempts, string? LastError)> OutboxRowAsync(Guid transactionId) =>
+    private Task<OutboxMessage> OutboxRowAsync(Guid transactionId) =>
         factory.WithDbContextAsync(async db =>
         {
             var rows = await db.OutboxMessages.AsNoTracking().ToListAsync();
-            var row = Assert.Single(rows, m => m.Payload.Contains(transactionId.ToString()));
-            return (row.PublishedAt, row.FailedAttempts, row.LastError);
+            return Assert.Single(rows, m => m.Payload.Contains(transactionId.ToString()));
         });
 
     /// <summary>Publishes whatever earlier tests left behind, so a test starts with an empty outbox.</summary>
     private async Task DrainAsync()
     {
         factory.Publisher.Failing = false;
-        while ((await factory.PublishOutboxAsync()).Published > 0) { }
+        factory.Publisher.Rejected.Clear();
+        factory.Publisher.AfterPublish = null;
+        while (await factory.WithDbContextAsync(db => db.OutboxMessages.AnyAsync(m => m.PublishedAt == null)))
+        {
+            await factory.PublishOutboxAsync();
+            await Task.Delay(50); // a message failed by an earlier test becomes due again after its backoff
+        }
+    }
+
+    /// <summary>Runs rounds until <paramref name="transactionId"/> has been published, or gives up after a few seconds.</summary>
+    private async Task PublishUntilSentAsync(Guid transactionId)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        while (factory.Publisher.TimesPublished(transactionId) == 0 && DateTime.UtcNow < deadline)
+        {
+            await factory.PublishOutboxAsync();
+            await Task.Delay(50);
+        }
     }
 
     [Fact]
@@ -79,10 +95,90 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         Assert.Null(failed.PublishedAt);
         Assert.Equal(1, failed.FailedAttempts);
         Assert.Equal("Simulated sidecar outage.", failed.LastError);
+        Assert.True(failed.NextAttemptAt > failed.CreatedAt);
 
-        // The sidecar is back: the same message goes out, once.
-        Assert.Equal(new OutboxRound(1, Failed: false), await factory.PublishOutboxAsync());
+        // The sidecar is back: once the retry is due, the same message goes out, once.
+        await PublishUntilSentAsync(transactionId);
         Assert.Equal(1, factory.Publisher.TimesPublished(transactionId));
+    }
+
+    [Fact]
+    public async Task Message_that_keeps_failing_does_not_block_the_ones_behind_it()
+    {
+        await DrainAsync();
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var refused = await RegisterAsync(tenantId, accountId);
+        var behind = await RegisterAsync(tenantId, accountId);
+        factory.Publisher.Rejected[refused] = true;
+
+        try
+        {
+            // The refused message is the oldest, so it comes first and stops the first round.
+            Assert.Equal(new OutboxRound(0, Failed: true), await factory.PublishOutboxAsync());
+            // Its next attempt is now later than the other message's, so that one goes first from now on.
+            await PublishUntilSentAsync(behind);
+        }
+        finally
+        {
+            factory.Publisher.Rejected.Clear();
+        }
+
+        Assert.Equal(1, factory.Publisher.TimesPublished(behind));
+        Assert.Equal(0, factory.Publisher.TimesPublished(refused));
+        Assert.True((await OutboxRowAsync(refused)).FailedAttempts >= 1);
+    }
+
+    [Fact]
+    public async Task Shutdown_during_a_round_keeps_the_messages_already_sent_marked_as_sent()
+    {
+        await DrainAsync();
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var transactionIds = new List<Guid>();
+        for (var i = 0; i < 3; i++)
+            transactionIds.Add(await RegisterAsync(tenantId, accountId));
+
+        // The host stops right after the second message was accepted by the broker.
+        using var shutdown = new CancellationTokenSource();
+        var sent = 0;
+        factory.Publisher.AfterPublish = () =>
+        {
+            if (++sent == 2)
+                shutdown.Cancel();
+        };
+        try
+        {
+            var round = await factory.PublishOutboxAsync(cancellationToken: shutdown.Token);
+            Assert.Equal(new OutboxRound(2, Failed: false), round);
+        }
+        finally
+        {
+            factory.Publisher.AfterPublish = null;
+        }
+
+        var rows = await Task.WhenAll(transactionIds.Select(OutboxRowAsync));
+        Assert.NotNull(rows[0].PublishedAt);
+        Assert.NotNull(rows[1].PublishedAt);
+        // The third was cancelled, not failed: still unsent, no failed attempt, sent once after the restart.
+        Assert.Null(rows[2].PublishedAt);
+        Assert.Equal(0, rows[2].FailedAttempts);
+
+        await factory.PublishOutboxAsync();
+        Assert.All(transactionIds, id => Assert.Equal(1, factory.Publisher.TimesPublished(id)));
+    }
+
+    [Fact]
+    public void Retry_delay_doubles_after_each_failure_up_to_the_limit()
+    {
+        var start = new DateTimeOffset(2026, 11, 17, 12, 0, 0, TimeSpan.Zero);
+        var message = OutboxMessage.Create("topic", "{}", start);
+
+        var delays = Enumerable.Range(0, 6).Select(_ =>
+        {
+            message.RecordFailure("down", start, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(60));
+            return message.NextAttemptAt - start;
+        }).ToList();
+
+        Assert.Equal(new[] { 5, 10, 20, 40, 60, 60 }.Select(s => TimeSpan.FromSeconds(s)), delays);
     }
 
     [Fact]

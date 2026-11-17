@@ -39,6 +39,7 @@ public sealed class ConfigurationTests(AnomalyGuardApiFactory factory) : IClassF
     [InlineData("Analysis:ProfileFreshnessLimit", "00:00:00")]
     [InlineData("Outbox:PollingInterval", "00:00:00")]
     [InlineData("Outbox:RetryDelay", "00:00:00")]
+    [InlineData("Outbox:MaxRetryDelay", "00:00:00")]
     [InlineData("Outbox:BatchSize", "0")]
     public void Invalid_setting_stops_the_app_at_startup(string key, string value)
     {

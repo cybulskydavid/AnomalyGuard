@@ -11,20 +11,30 @@ public sealed class RecordingMessagePublisher : IMessagePublisher
     /// <summary>While true, every publish fails as if the sidecar were down.</summary>
     public bool Failing { get; set; }
 
+    /// <summary>Messages containing one of these ids are always rejected, as a message the sidecar refuses.</summary>
+    public ConcurrentDictionary<Guid, bool> Rejected { get; } = new();
+
     /// <summary>Optional pause per publish, to make concurrent dispatcher rounds overlap.</summary>
     public TimeSpan Delay { get; set; }
+
+    /// <summary>Called after every successful publish, e.g. to cancel the round from the outside.</summary>
+    public Action? AfterPublish { get; set; }
 
     public IReadOnlyCollection<(string Topic, string Payload)> Published => _published;
 
     public async Task PublishAsync(string topic, string payload, CancellationToken cancellationToken)
     {
+        // Like HttpClient: a cancelled caller gets OperationCanceledException, not a publish failure.
+        cancellationToken.ThrowIfCancellationRequested();
+
         if (Delay > TimeSpan.Zero)
             await Task.Delay(Delay, cancellationToken);
 
-        if (Failing)
+        if (Failing || Rejected.Keys.Any(id => payload.Contains(id.ToString())))
             throw new PublishException("Simulated sidecar outage.");
 
         _published.Enqueue((topic, payload));
+        AfterPublish?.Invoke();
     }
 
     /// <summary>How often a message containing <paramref name="id"/> was published.</summary>

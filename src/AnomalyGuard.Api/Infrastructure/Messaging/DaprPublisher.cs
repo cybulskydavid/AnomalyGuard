@@ -8,6 +8,7 @@ public interface IMessagePublisher
 {
     /// <summary>Completes once the broker has accepted the message.</summary>
     /// <exception cref="PublishException">The message was not accepted, or the broker could not be reached.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was cancelled.</exception>
     Task PublishAsync(string topic, string payload, CancellationToken cancellationToken);
 }
 
@@ -39,9 +40,12 @@ public sealed class DaprPublisher(HttpClient httpClient, IOptions<DaprOptions> o
             var body = await response.Content.ReadAsStringAsync(cancellationToken);
             throw new PublishException($"The Dapr sidecar rejected the message with {(int)response.StatusCode}: {body}");
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
+        catch (Exception ex) when (ex is HttpRequestException or IOException
+                                   || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            // Covers both sending and reading an error response, so callers only see one exception type.
+            // Covers sending, reading an error response and the HttpClient timeout, so callers see one
+            // exception type for a failed publish. Cancellation by the caller is not a failure and is
+            // left to propagate as OperationCanceledException.
             throw new PublishException("Publishing to the Dapr sidecar failed.", ex);
         }
     }

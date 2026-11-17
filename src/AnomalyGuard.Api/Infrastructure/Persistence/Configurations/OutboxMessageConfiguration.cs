@@ -16,7 +16,7 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.Property(m => m.Payload).HasColumnType("jsonb");
         builder.Property(m => m.LastError).HasMaxLength(OutboxMessage.MaxErrorLength);
 
-        builder.HasIndex(m => m.CreatedAt)
+        builder.HasIndex(m => m.NextAttemptAt)
             .HasFilter("published_at IS NULL")
             .HasDatabaseName("ix_outbox_messages_unpublished");
     }

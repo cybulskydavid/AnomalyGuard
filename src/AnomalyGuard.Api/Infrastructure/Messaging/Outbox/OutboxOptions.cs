@@ -14,9 +14,16 @@ public sealed class OutboxOptions
     [Range(typeof(TimeSpan), "00:00:00.1", "00:10:00")]
     public TimeSpan PollingInterval { get; init; }
 
-    /// <summary>Pause after a failed publish, so a missing sidecar is not hammered.</summary>
+    /// <summary>
+    /// Pause of the dispatcher after a failed publish, so a missing sidecar is not hammered; also how long
+    /// a failed message waits before its first retry.
+    /// </summary>
     [Range(typeof(TimeSpan), "00:00:00.1", "00:10:00")]
     public TimeSpan RetryDelay { get; init; }
+
+    /// <summary>Longest wait between retries of one message; the wait doubles after each failure up to this.</summary>
+    [Range(typeof(TimeSpan), "00:00:00.1", "01:00:00")]
+    public TimeSpan MaxRetryDelay { get; init; }
 
     /// <summary>Messages taken (and locked) per round.</summary>
     [Range(1, 1000)]
