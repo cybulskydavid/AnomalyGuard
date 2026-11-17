@@ -3,6 +3,8 @@ using AnomalyGuard.Api.Application.Abstractions.Persistence;
 using AnomalyGuard.Api.Infrastructure.Messaging;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
+using AnomalyGuard.Api.Infrastructure.ServiceInvocation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -59,6 +61,26 @@ public static class DependencyInjection
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<OutboxPublisher>();
         services.AddHostedService<OutboxDispatcher>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers the synchronous worker call through Dapr Service Invocation (configuration sections
+    /// "Preview" and "Dapr"). Needs AddMessaging, which registers the Dapr settings.
+    /// </summary>
+    public static IServiceCollection AddServiceInvocation(this IServiceCollection services)
+    {
+        services.AddOptions<PreviewOptions>()
+            .BindConfiguration(PreviewOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+
+        services.AddHttpClient<IAnalysisPreviewClient, DaprAnalysisPreviewClient>((provider, client) =>
+        {
+            client.BaseAddress = provider.GetRequiredService<IOptions<DaprOptions>>().Value.HttpEndpoint;
+            client.Timeout = provider.GetRequiredService<IOptions<PreviewOptions>>().Value.Timeout;
+        });
 
         return services;
     }

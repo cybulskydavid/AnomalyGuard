@@ -1,6 +1,7 @@
 using AnomalyGuard.Api.Application;
 using AnomalyGuard.Api.Infrastructure;
 using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Presentation.Endpoints.Analysis;
 using AnomalyGuard.Api.Presentation.Endpoints.Transactions;
 using AnomalyGuard.Api.Presentation.Events;
 
@@ -11,8 +12,9 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document,
     document.Info.Title = "AnomalyGuard API";
     document.Info.Version = "v1";
     document.Info.Description =
-        "Registers account transactions and exposes them with their context snapshot and analysis. " +
-        "Every request must carry the X-Tenant-Id header.";
+        "Registers account transactions and exposes them with their context snapshot and analysis, and " +
+        "previews the score of given features synchronously. " +
+        "The transaction endpoints require the X-Tenant-Id header.";
 
     return Task.CompletedTask;
 }));
@@ -20,6 +22,7 @@ builder.Services.AddProblemDetails();
 builder.Services.AddApplication();
 builder.Services.AddPersistence();
 builder.Services.AddMessaging();
+builder.Services.AddServiceInvocation();
 
 var app = builder.Build();
 
@@ -34,6 +37,7 @@ if (app.Environment.IsDevelopment())
 app.UseHttpsRedirection();
 
 app.MapTransactionEndpoints();
+app.MapAnalysisPreviewEndpoints();
 app.MapEventSubscribers();
 
 app.Run();

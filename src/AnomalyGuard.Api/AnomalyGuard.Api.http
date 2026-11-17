@@ -32,3 +32,17 @@ X-Tenant-Id: {{TenantA}}
 # Another tenant must get 404 for the same transaction.
 GET {{AnomalyGuard.Api_HostAddress}}/transactions/{{createTransaction.response.body.transactionId}}
 X-Tenant-Id: {{TenantB}}
+
+###
+# Synchronous preview through Dapr Service Invocation: nothing is stored. 503/504 when the worker is down.
+POST {{AnomalyGuard.Api_HostAddress}}/analysis/preview
+Content-Type: application/json
+
+{
+  "amount": 5400.00,
+  "currency": "PLN",
+  "transactionsLast5Minutes": 4,
+  "transactionsLast24Hours": 30,
+  "isNewMerchant": true,
+  "profile": { "medianAmount": 120.00, "averageDailyTransactions": 3.2 }
+}

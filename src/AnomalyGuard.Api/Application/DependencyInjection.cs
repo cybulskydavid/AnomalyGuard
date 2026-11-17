@@ -1,5 +1,6 @@
 using AnomalyGuard.Api.Application.Analyses;
 using AnomalyGuard.Api.Application.Analyses.CompleteAnalysis;
+using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 using AnomalyGuard.Api.Application.Transactions.CreateTransaction;
 
 namespace AnomalyGuard.Api.Application;
@@ -18,6 +19,7 @@ public static class DependencyInjection
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<CreateTransactionHandler>();
         services.AddScoped<CompleteAnalysisHandler>();
+        services.AddScoped<PreviewAnalysisHandler>();
 
         return services;
     }
