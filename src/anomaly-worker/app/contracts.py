@@ -1,7 +1,8 @@
-"""Pub/Sub message contracts, version 1.
+"""Message contracts shared with the .NET API (camelCase JSON).
 
-These models are the wire format shared with the .NET API (camelCase JSON). Golden examples live in
-tests/contracts at the repository root and are checked by the tests on both sides.
+Two kinds: the Pub/Sub messages (version 1) and the synchronous preview called through Dapr Service
+Invocation. Golden examples live in tests/contracts at the repository root and are checked by the
+tests on both sides.
 """
 
 from datetime import datetime
@@ -25,11 +26,13 @@ class Contract(BaseModel):
 # A message that breaks them was not produced by that code, so it is rejected instead of scored.
 NonNegativeInt = Annotated[int, Field(ge=0)]
 NonNegativeDecimal = Annotated[Decimal, Field(ge=0)]
+PaymentAmount = Annotated[Decimal, Field(gt=0, decimal_places=2)]
+CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 
 
 class TransactionData(Contract):
-    amount: Annotated[Decimal, Field(gt=0, decimal_places=2)]
-    currency: Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+    amount: PaymentAmount
+    currency: CurrencyCode
     merchant_id: str
     merchant_category: str | None = None
     occurred_at: datetime
@@ -88,3 +91,30 @@ class TransactionAnalyzedV1(Contract):
     transaction_id: UUID
     behavioral_profile_id: UUID | None
     result: ResultData
+
+
+# Synchronous preview (POST /analyze/preview through Dapr Service Invocation). Not an event: nothing is
+# stored or published; the caller gets the score of the features it sends.
+
+
+class PreviewProfile(Contract):
+    median_amount: NonNegativeDecimal
+    average_daily_transactions: Annotated[float, Field(ge=0, allow_inf_nan=False)]
+
+
+class AnalysisPreviewRequest(Contract):
+    """The features rules-v0 uses, supplied directly instead of being calculated from an account."""
+
+    amount: PaymentAmount
+    currency: CurrencyCode
+    transactions_last5_minutes: NonNegativeInt
+    transactions_last24_hours: NonNegativeInt
+    is_new_merchant: bool
+    profile: PreviewProfile | None = None  # None: score as a cold start
+
+
+class AnalysisPreviewResponse(Contract):
+    is_anomaly: bool
+    score: float
+    model_version: str
+    reasons: list[str]

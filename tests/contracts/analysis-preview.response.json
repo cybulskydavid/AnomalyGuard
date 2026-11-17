@@ -1,0 +1,11 @@
+{
+  "isAnomaly": true,
+  "score": 4.0,
+  "modelVersion": "rules-v0",
+  "reasons": [
+    "velocity: burst of transactions in the last 5 minutes",
+    "amount: far above the account's median",
+    "merchant: large first payment to a new merchant",
+    "frequency: many more transactions than usual in 24 hours"
+  ]
+}

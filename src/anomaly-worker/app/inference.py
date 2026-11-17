@@ -8,8 +8,6 @@ ranks transactions, but it is not a probability of fraud.
 from dataclasses import dataclass
 from decimal import Decimal
 
-from app.contracts import ContextData, ProfileData
-
 MODEL_VERSION = "rules-v0"
 FEATURE_SCHEMA_VERSION = 1
 
@@ -21,12 +19,25 @@ DAILY_FACTOR = 3.0  # more than 3x the usual number of transactions in 24 hours
 
 
 @dataclass(frozen=True)
+class Baseline:
+    """What is usual for the account, taken from its behavioral profile."""
+
+    median_amount: Decimal
+    average_daily_transactions: float
+
+
+@dataclass(frozen=True)
 class Features:
-    """Model input, feature schema 1: the transaction, its context snapshot and the pinned profile."""
+    """
+    Input of rules-v0 (feature schema 1). It belongs to the model, not to a transport: the Pub/Sub
+    adapter and the preview endpoint each build it from their own message.
+    """
 
     amount: Decimal
-    context: ContextData
-    profile: ProfileData | None
+    transactions_last5_minutes: int
+    transactions_last24_hours: int
+    is_new_merchant: bool
+    baseline: Baseline | None  # None: cold start, the account has no profile
 
 
 @dataclass(frozen=True)
@@ -38,21 +49,21 @@ class Prediction:
 
 
 def predict(features: Features) -> Prediction:
-    """Applies the rules. Without a profile (cold start) only the rule that needs no baseline applies."""
-    context, profile = features.context, features.profile
+    """Applies the rules. Without a baseline (cold start) only the rule that needs none applies."""
+    baseline = features.baseline
     reasons: list[str] = []
 
-    if context.transactions_last5_minutes >= VELOCITY_5_MINUTES:
+    if features.transactions_last5_minutes >= VELOCITY_5_MINUTES:
         reasons.append("velocity: burst of transactions in the last 5 minutes")
 
-    if profile is not None:
-        if features.amount > SPIKE_FACTOR * profile.median_amount:
+    if baseline is not None:
+        if features.amount > SPIKE_FACTOR * baseline.median_amount:
             reasons.append("amount: far above the account's median")
 
-        if context.is_new_merchant and features.amount > NEW_MERCHANT_FACTOR * profile.median_amount:
+        if features.is_new_merchant and features.amount > NEW_MERCHANT_FACTOR * baseline.median_amount:
             reasons.append("merchant: large first payment to a new merchant")
 
-        if context.transactions_last24_hours > DAILY_FACTOR * max(profile.average_daily_transactions, 1.0):
+        if features.transactions_last24_hours > DAILY_FACTOR * max(baseline.average_daily_transactions, 1.0):
             reasons.append("frequency: many more transactions than usual in 24 hours")
 
     return Prediction(
