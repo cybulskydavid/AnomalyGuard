@@ -1,12 +1,23 @@
-# Local development stack.
-#   Everything (API + database):  docker compose -f infrastructure/compose.yaml up -d --build
-#   Database only (API run with `dotnet run`):  docker compose -f infrastructure/compose.yaml up -d postgres
+# Local development stack: the API and the worker, each with its Dapr sidecar, plus PostgreSQL and Redis.
+#   Everything:     docker compose -f infrastructure/compose.yaml up -d --build
+#   Database only (API run with `dotnet run`, no messaging):
+#                   docker compose -f infrastructure/compose.yaml up -d postgres
 name: anomaly-guard
+
+x-daprd: &daprd
+  image: daprio/daprd:1.19.1
+  volumes:
+    - ./dapr/components:/components:ro
+  depends_on:
+    redis:
+      condition: service_healthy
 
 services:
   anomaly-api:
     build:
       context: ../src/AnomalyGuard.Api
+    # Settings come from appsettings*.json; only what differs in containers is overridden here
+    # ("Section__Key" maps to "Section:Key"). The Dapr defaults there already fit this file.
     environment:
       # Development: applies migrations and seeds the demo tenants at startup.
       ASPNETCORE_ENVIRONMENT: Development
@@ -19,6 +30,27 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+
+  # The sidecar joins the app's network namespace: the app reaches it on localhost:3500 (--dapr-http-port,
+  # Dapr:HttpEndpoint / DAPR_HTTP_ENDPOINT in the apps) and it reaches the app on localhost:<app-port>.
+  anomaly-api-dapr:
+    <<: *daprd
+    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components"]
+    network_mode: "service:anomaly-api"
+
+  anomaly-worker:
+    build:
+      context: ../src/anomaly-worker
+    # The worker has no settings file; app/settings.py reads these variables.
+    environment:
+      DAPR_HTTP_ENDPOINT: http://localhost:3500
+      PUBSUB_NAME: eventbus  # metadata.name in dapr/components/pubsub.yaml
+      PUBLISH_TIMEOUT_SECONDS: "5"
+
+  anomaly-worker-dapr:
+    <<: *daprd
+    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components"]
+    network_mode: "service:anomaly-worker"
 
   postgres:
     image: postgres:17-alpine
@@ -33,6 +65,15 @@ services:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres -d anomaly_guard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  # Broker behind the Dapr "eventbus" component; the apps never talk to it directly.
+  redis:
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
       interval: 2s
       timeout: 3s
       retries: 30

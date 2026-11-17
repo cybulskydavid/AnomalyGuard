@@ -1,0 +1,24 @@
+# Dapr Pub/Sub component "eventbus" backed by Redis Streams. The apps only know the name "eventbus";
+# swapping the broker means changing this file, not the code (its delivery guarantees still differ).
+apiVersion: dapr.io/v1alpha1
+kind: Component
+metadata:
+  name: eventbus
+spec:
+  type: pubsub.redis
+  version: v1
+  metadata:
+    - name: redisHost
+      value: redis:6379  # Compose service name
+    - name: enableTLS
+      value: "false"  # local demo only
+    # A message left unacknowledged for processingTimeout (e.g. the sidecar died while delivering it)
+    # is redelivered; the component checks for such messages every redeliverInterval.
+    # Shorter than the defaults (60s / 15s) for the demo.
+    - name: processingTimeout
+      value: "15s"
+    - name: redeliverInterval
+      value: "5s"
+scopes:
+  - anomaly-api
+  - anomaly-worker
