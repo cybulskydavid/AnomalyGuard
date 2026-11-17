@@ -13,8 +13,8 @@ A demo for a talk about [Dapr](https://dapr.io). A .NET API registers account tr
 
 ## How it works
 
-1. `POST /transactions` stores the transaction and an analysis request in PostgreSQL.
-2. The API publishes `transaction.analysis-requested.v1` through its Dapr sidecar to Redis Streams.
+1. `POST /transactions` stores the transaction, an analysis request and an outbox message in one PostgreSQL transaction.
+2. A background dispatcher in the API publishes the outbox message (`transaction.analysis-requested.v1`) through its Dapr sidecar to Redis Streams.
 3. The worker gets it from its sidecar, scores it and publishes `transaction.analyzed.v1`.
 4. The API gets the result and stores one `Analysis`.
 
@@ -78,9 +78,11 @@ $c stop anomaly-worker-dapr anomaly-worker
 $c exec redis redis-cli XINFO GROUPS transaction.analysis-requested.v1   # "lag" = waiting messages
 $c start anomaly-worker anomaly-worker-dapr
 
-# API sidecar down: the transaction is stored, but the request is never sent (see "Dual write" below).
+# API sidecar down: the request waits in the outbox and is sent when the sidecar is back.
 $c stop anomaly-api-dapr
-# ...POST a transaction: 201, plus an error in the API log...
+# ...POST a transaction: 201; the API log shows a failed attempt every 5 s...
+$c exec postgres psql -U postgres -d anomaly_guard -c \
+  "SELECT topic, failed_attempts, last_error FROM outbox_messages WHERE published_at IS NULL"
 $c start anomaly-api-dapr
 
 # Database down when a result arrives: Dapr retries every 5 s.
@@ -103,7 +105,7 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
 
 ## Configuration
 
-- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr` and `Analysis`. Override with environment variables, e.g. `Dapr__PubSubName`.
+- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis` and `Outbox`. Override with environment variables, e.g. `Dapr__PubSubName`.
 - **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
 - **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries.
 
@@ -112,6 +114,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 ## Design notes
 
 - **Context snapshot.** Each transaction stores a snapshot of the account's earlier activity (counts over 5 minutes, 1 hour and 24 hours, today's spending, time since the last transaction, new merchant or not). It never changes and is the model's input.
+- **Outbox.** The analysis request is saved as an outbox message in the same database transaction as the transaction itself, and a background dispatcher publishes it (every second, oldest first, `FOR UPDATE SKIP LOCKED` so several API instances can run it). So a registered transaction can no longer lose its request, whatever happens to the sidecar. Dapr's own outbox only works with its state store API, not with EF Core, so this one is written by hand.
 - **Pinned request.** The profile and model are chosen when the transaction is registered and stored with it, so a repeated request is always analysed the same way.
 - **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried.
 - **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
@@ -120,7 +123,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 
 ## Known limitations
 
-- **Dual write.** Saving a transaction and publishing its request are two steps, and Dapr does not make them atomic. If publishing fails, the analysis never runs (a transactional outbox would fix this).
+- The outbox publishes at least once: if the API dies between publishing and marking a message as sent, it is sent again (harmless, consumers are idempotent). Sent messages are never cleaned up, and there is no ordering guarantee.
 - The tenant comes from a plain header, and the result endpoint has no authentication. Not secure; demo only.
 - Retries stop after about a minute. Nothing reprocesses dead letters.
 - A transaction arriving late does not update contexts already stored.
