@@ -24,6 +24,7 @@ X-Tenant-Id: {{TenantA}}
 }
 
 ###
+# "analysis" is null until the worker's result has arrived (with the compose stack, usually within a second).
 GET {{AnomalyGuard.Api_HostAddress}}/transactions/{{createTransaction.response.body.transactionId}}
 X-Tenant-Id: {{TenantA}}
 

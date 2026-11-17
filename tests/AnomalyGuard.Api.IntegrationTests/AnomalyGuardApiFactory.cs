@@ -2,17 +2,24 @@ using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Customers;
 using AnomalyGuard.Api.Domain.Tenants;
 using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Testcontainers.PostgreSql;
 
 namespace AnomalyGuard.Api.IntegrationTests;
 
-/// <summary>Runs the real API against a throwaway PostgreSQL container; migrations are applied at startup.</summary>
+/// <summary>
+/// Runs the real API against a throwaway PostgreSQL container; migrations are applied at startup.
+/// Publishing goes to <see cref="Publisher"/> instead of a Dapr sidecar.
+/// </summary>
 public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAsyncLifetime
 {
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
+
+    public RecordingAnalysisRequestPublisher Publisher { get; } = new();
 
     public Task InitializeAsync() => _postgres.StartAsync();
 
@@ -26,6 +33,7 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
     {
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:AnomalyGuard", _postgres.GetConnectionString());
+        builder.ConfigureTestServices(services => services.AddSingleton<IAnalysisRequestPublisher>(Publisher));
     }
 
     public HttpClient CreateClientFor(Guid tenantId)

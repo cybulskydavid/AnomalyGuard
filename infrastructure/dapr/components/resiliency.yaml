@@ -1,0 +1,22 @@
+# Retries for messages Dapr delivers to the apps (inbound = sidecar -> app). Without this policy a
+# delivery the app answers with an error or RETRY is acknowledged after the first failure and lost;
+# Dapr has no pub/sub retry unless one is configured (verified with Dapr 1.19 and pubsub.redis).
+# Retrying is only safe because both apps handle a message idempotently.
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: eventbus-delivery
+spec:
+  policies:
+    retries:
+      delivery:
+        # Every 5 s, at most 10 times: rides out a restart of the database or of the other app.
+        # The component's processingTimeout (pubsub.yaml) caps the whole attempt, so 10 x 5 s must fit in it.
+        policy: constant
+        duration: 5s
+        maxRetries: 10
+  targets:
+    components:
+      eventbus:
+        inbound:
+          retry: delivery

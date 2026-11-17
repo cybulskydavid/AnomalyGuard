@@ -6,8 +6,10 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace AnomalyGuard.Api.Infrastructure.Persistence.Configurations;
 
 /// <summary>
-/// Table mapping of Analysis. The primary key on transaction_id allows one analysis per transaction and
-/// the unique analysis_id detects redelivered results; together they back idempotent inserts.
+/// Table mapping of Analysis. The primary key on transaction_id allows one analysis per transaction, so
+/// a redelivered result that races past the existence check fails here and is acknowledged as a
+/// duplicate. analysis_id is unique as on analysis_requests; the analysis keeps its own copy of the pinned
+/// values, so it stays complete even if requests are cleaned up later.
 /// </summary>
 internal sealed class AnalysisConfiguration : IEntityTypeConfiguration<Analysis>
 {

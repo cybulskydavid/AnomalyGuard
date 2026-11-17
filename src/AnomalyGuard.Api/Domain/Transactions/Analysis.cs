@@ -1,4 +1,3 @@
-using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Shared;
 
 namespace AnomalyGuard.Api.Domain.Transactions;
@@ -8,8 +7,9 @@ namespace AnomalyGuard.Api.Domain.Transactions;
 /// transaction, is inserted once after a successful analysis and never updated.
 /// </summary>
 /// <remarks>
-/// A transaction has at most one analysis. A missing analysis means "not completed" - it may be queued,
-/// failed or never requested - not a guaranteed pending state.
+/// It can only be created from the transaction's <see cref="AnalysisRequest"/> and copies the pinned
+/// analysis id, profile and model from it. A transaction has at most one analysis. A missing analysis
+/// means "not completed" - it may be queued, failed or never delivered - not a guaranteed pending state.
 /// </remarks>
 public sealed class Analysis
 {
@@ -46,49 +46,27 @@ public sealed class Analysis
 
     private Analysis() { } // EF Core
 
-    /// <summary>Creates the result for <paramref name="transaction"/>.</summary>
-    /// <param name="transaction">The analysed transaction.</param>
-    /// <param name="profile">The profile version used, or null for a cold start. Must belong to the transaction's account.</param>
-    /// <exception cref="DomainException">
-    /// The profile belongs to another account, a stale profile is reported without a profile,
-    /// or a value is missing or out of range.
-    /// </exception>
+    /// <summary>Creates the result of <paramref name="request"/>; the pinned values are copied from it.</summary>
+    /// <exception cref="DomainException">The score is not a finite number or the analysis time is missing.</exception>
     public static Analysis Create(
-        Transaction transaction,
-        BehavioralProfile? profile,
-        Guid analysisId,
-        bool isAnomaly,
-        double anomalyScore,
-        string modelVersion,
-        int featureSchemaVersion,
-        bool profileWasStale,
-        DateTimeOffset analyzedAt)
+        AnalysisRequest request, bool isAnomaly, double anomalyScore, DateTimeOffset analyzedAt)
     {
-        ArgumentNullException.ThrowIfNull(transaction);
-
-        // A foreign key cannot express this rule, so it is enforced here.
-        if (profile is not null && profile.AccountId != transaction.AccountId)
-            throw new DomainException("Behavioral profile belongs to a different account than the transaction.");
-
-        if (profile is null && profileWasStale)
-            throw new DomainException("An analysis without a profile cannot report a stale profile.");
+        ArgumentNullException.ThrowIfNull(request);
 
         if (!double.IsFinite(anomalyScore))
             throw new DomainException($"{nameof(AnomalyScore)} must be a finite number.");
 
-        if (featureSchemaVersion < 1)
-            throw new DomainException($"{nameof(FeatureSchemaVersion)} must be at least 1.");
-
+        // The request already checked that the profile belongs to the transaction's account.
         return new Analysis
         {
-            TransactionId = transaction.Id,
-            AnalysisId = Guard.NotEmpty(analysisId, nameof(AnalysisId)),
-            BehavioralProfileId = profile?.Id,
+            TransactionId = request.TransactionId,
+            AnalysisId = request.AnalysisId,
+            BehavioralProfileId = request.BehavioralProfileId,
             IsAnomaly = isAnomaly,
             AnomalyScore = anomalyScore,
-            ModelVersion = Guard.RequiredText(modelVersion, nameof(ModelVersion), MaxModelVersionLength),
-            FeatureSchemaVersion = featureSchemaVersion,
-            ProfileWasStale = profileWasStale,
+            ModelVersion = request.ModelVersion,
+            FeatureSchemaVersion = request.FeatureSchemaVersion,
+            ProfileWasStale = request.ProfileWasStale,
             AnalyzedAt = Guard.NotDefault(analyzedAt, nameof(AnalyzedAt)).ToUniversalTime()
         };
     }

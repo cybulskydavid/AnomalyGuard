@@ -1,0 +1,15 @@
+{
+  "eventId": "88888888-8888-4888-8888-888888888888",
+  "schemaVersion": 1,
+  "analysisId": "22222222-2222-4222-8222-222222222222",
+  "tenantId": "33333333-3333-4333-8333-333333333333",
+  "transactionId": "66666666-6666-4666-8666-666666666666",
+  "behavioralProfileId": "77777777-7777-4777-8777-777777777777",
+  "result": {
+    "isAnomaly": true,
+    "anomalyScore": 4.0,
+    "modelVersion": "rules-v0",
+    "featureSchemaVersion": 1,
+    "analyzedAt": "2026-11-15T10:00:03Z"
+  }
+}

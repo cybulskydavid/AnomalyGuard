@@ -21,6 +21,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- Golden message examples shared with the worker's tests. -->
+    <None Include="..\contracts\*.json" LinkBase="contracts" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <ProjectReference Include="..\..\src\AnomalyGuard.Api\AnomalyGuard.Api.csproj" />
   </ItemGroup>
 

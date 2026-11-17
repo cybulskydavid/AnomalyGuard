@@ -229,6 +229,51 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                     b.ToTable("analyses", (string)null);
                 });
 
+            modelBuilder.Entity("AnomalyGuard.Api.Domain.Transactions.AnalysisRequest", b =>
+                {
+                    b.Property<Guid>("TransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("transaction_id");
+
+                    b.Property<Guid>("AnalysisId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("analysis_id");
+
+                    b.Property<Guid?>("BehavioralProfileId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("behavioral_profile_id");
+
+                    b.Property<int>("FeatureSchemaVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("feature_schema_version");
+
+                    b.Property<string>("ModelVersion")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("model_version");
+
+                    b.Property<bool>("ProfileWasStale")
+                        .HasColumnType("boolean")
+                        .HasColumnName("profile_was_stale");
+
+                    b.Property<DateTimeOffset>("RequestedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("requested_at");
+
+                    b.HasKey("TransactionId")
+                        .HasName("pk_analysis_requests");
+
+                    b.HasIndex("AnalysisId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_analysis_requests_analysis_id");
+
+                    b.HasIndex("BehavioralProfileId")
+                        .HasDatabaseName("ix_analysis_requests_behavioral_profile_id");
+
+                    b.ToTable("analysis_requests", (string)null);
+                });
+
             modelBuilder.Entity("AnomalyGuard.Api.Domain.Transactions.Transaction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -370,6 +415,22 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired()
                         .HasConstraintName("fk_analyses_transactions_transaction_id");
+                });
+
+            modelBuilder.Entity("AnomalyGuard.Api.Domain.Transactions.AnalysisRequest", b =>
+                {
+                    b.HasOne("AnomalyGuard.Api.Domain.Accounts.BehavioralProfile", null)
+                        .WithMany()
+                        .HasForeignKey("BehavioralProfileId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .HasConstraintName("fk_analysis_requests_behavioral_profiles_behavioral_profile_id");
+
+                    b.HasOne("AnomalyGuard.Api.Domain.Transactions.Transaction", null)
+                        .WithOne()
+                        .HasForeignKey("AnomalyGuard.Api.Domain.Transactions.AnalysisRequest", "TransactionId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_analysis_requests_transactions_transaction_id");
                 });
 
             modelBuilder.Entity("AnomalyGuard.Api.Domain.Transactions.Transaction", b =>

@@ -1,0 +1,36 @@
+{
+  "eventId": "11111111-1111-4111-8111-111111111111",
+  "schemaVersion": 1,
+  "analysisId": "22222222-2222-4222-8222-222222222222",
+  "tenantId": "33333333-3333-4333-8333-333333333333",
+  "customerId": "44444444-4444-4444-8444-444444444444",
+  "accountId": "55555555-5555-4555-8555-555555555555",
+  "transactionId": "66666666-6666-4666-8666-666666666666",
+  "transaction": {
+    "amount": 5400.00,
+    "currency": "PLN",
+    "merchantId": "merchant-17",
+    "merchantCategory": "electronics",
+    "occurredAt": "2026-11-15T10:00:00+00:00"
+  },
+  "transactionContext": {
+    "schemaVersion": 1,
+    "transactionsLast5Minutes": 4,
+    "transactionsLastHour": 12,
+    "transactionsLast24Hours": 30,
+    "amountSpentTodaySameCurrency": 1750.00,
+    "minutesSinceLastTransaction": 2.5,
+    "isNewMerchant": true,
+    "calculatedAt": "2026-11-15T10:00:01+00:00"
+  },
+  "behavioralProfile": {
+    "profileId": "77777777-7777-4777-8777-777777777777",
+    "version": 3,
+    "medianAmount": 120.0000,
+    "averageAmount": 150.0000,
+    "averageDailyTransactions": 3.2
+  },
+  "profileWasStale": false,
+  "featureSchemaVersion": 1,
+  "requestedModelVersion": "rules-v0"
+}

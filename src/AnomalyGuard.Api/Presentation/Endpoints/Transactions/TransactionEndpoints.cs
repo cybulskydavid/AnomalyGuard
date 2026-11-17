@@ -27,7 +27,8 @@ public static class TransactionEndpoints
             .WithSummary("Register a transaction")
             .WithDescription(
                 "Stores an immutable transaction on an active account of the calling tenant, together with a " +
-                "context snapshot calculated from the account's earlier transactions. Returns 404 for an unknown " +
+                "context snapshot calculated from the account's earlier transactions, and requests its analysis " +
+                "asynchronously; the response does not wait for it. Returns 404 for an unknown " +
                 "account and for an account of another tenant, and 409 for a closed account or a repeated " +
                 "externalTransactionId.")
             .ProducesProblem(StatusCodes.Status400BadRequest)
@@ -39,7 +40,8 @@ public static class TransactionEndpoints
             .WithName(GetTransactionRoute)
             .WithSummary("Get a transaction")
             .WithDescription(
-                "Returns the transaction with its context snapshot. Returns 404 when it does not exist or " +
+                "Returns the transaction with its context snapshot and its analysis, which stays null until the " +
+                "result has arrived. Returns 404 when the transaction does not exist or " +
                 "belongs to another tenant.")
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status404NotFound);

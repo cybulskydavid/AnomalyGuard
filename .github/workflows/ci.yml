@@ -48,13 +48,38 @@ jobs:
           path: "**/TestResults/*.trx"
           if-no-files-found: ignore
 
-  docker-image:
-    name: Build API image
+  worker:
+    name: Worker tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: src/anomaly-worker
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: astral-sh/setup-uv@v10.3.3  # this action publishes no floating major tag
+        with:
+          version: "0.13.1"
+
+      # The tests also read the shared message contracts in tests/contracts.
+      - name: Test
+        run: uv run --frozen pytest
+
+  docker-images:
+    name: Build images
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
 
-      # Only proves the Dockerfile still builds; the image is not pushed anywhere.
-      - name: Build image
+      # Only proves the Dockerfiles still build; the images are not pushed anywhere.
+      - name: Build API image
         run: docker build --tag anomaly-api:ci src/AnomalyGuard.Api
+
+      - name: Build worker image
+        run: docker build --tag anomaly-worker:ci src/anomaly-worker
+
+      # Catches a broken compose file or Dapr resource path before anyone runs the demo.
+      - name: Validate compose file
+        run: docker compose -f infrastructure/compose.yaml config --quiet
