@@ -11,7 +11,7 @@ A demo for a talk about [Dapr](https://dapr.io). A .NET API registers account tr
 | Transactional outbox for the analysis request | working |
 | Python worker | working, with fixed rules (`rules-v0`) instead of a trained model |
 | End-to-end test against the real stack | working (`tests/e2e`) |
-| Dapr Service Invocation: synchronous preview | planned |
+| Dapr Service Invocation: synchronous preview | working |
 
 ## How it works
 
@@ -21,6 +21,8 @@ A demo for a talk about [Dapr](https://dapr.io). A .NET API registers account tr
 4. The API gets the result and stores one `Analysis`.
 
 The apps never talk to Redis. Each talks only to its own sidecar on `localhost:3500`; the broker is configured in `infrastructure/dapr/components`.
+
+**Synchronous preview (Dapr Service Invocation).** `POST /analysis/preview` sends features to the worker's `/analyze/preview` through both sidecars, addressed only by the app id `anomaly-worker`, and returns its answer directly. No broker, nothing stored, nothing published. The worker scores it with the same rules as the Pub/Sub path.
 
 ## Running
 
@@ -71,14 +73,28 @@ curl -i -X POST http://localhost:5261/transactions \
 
 Then `GET` the URL from the `Location` header with the same `X-Tenant-Id`. Its `analysis` is `null` for about a second, then filled in. This example is an anomaly: the amount is far above the account's usual one and the merchant is new.
 
+Preview, without registering anything (no tenant header needed, the features are given directly):
+
+```bash
+curl -s -X POST http://localhost:5261/analysis/preview \
+  -H "Content-Type: application/json" \
+  -d @tests/contracts/analysis-preview.request.json
+```
+
 ## Failure scenarios
 
 ```bash
-# Worker down: requests wait in Redis and are delivered when it is back.
+# Worker down: the preview fails at once with 503 (nothing is queued), while transactions are still
+# accepted and their requests wait in Redis until the worker is back.
 $c stop anomaly-worker-dapr anomaly-worker
-# ...POST a transaction...
+# ...POST /analysis/preview: 503; POST a transaction: 201...
 $c exec redis redis-cli XINFO GROUPS transaction.analysis-requested.v1   # "lag" = waiting messages
 $c start anomaly-worker anomaly-worker-dapr
+# (for a few seconds the preview may still get 503: the API's sidecar knows the worker's old address)
+
+# Worker hangs: the preview gives up after 3 s with 504; Dapr itself would keep retrying for 20-30 s.
+$c pause anomaly-worker      # ...POST /analysis/preview...
+$c unpause anomaly-worker
 
 # API sidecar down: the request waits in the outbox and is sent when the sidecar is back
 # (at its next attempt: retries are 5, 10, 20, 40 s apart, then every minute).
@@ -108,7 +124,7 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
 
 ## Configuration
 
-- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis` and `Outbox`. Override with environment variables, e.g. `Dapr__PubSubName`.
+- **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis`, `Outbox` and `Preview` (worker app id, time limit). Override with environment variables, e.g. `Dapr__PubSubName`.
 - **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
 - **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries.
 
@@ -121,6 +137,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - **Pinned request.** The profile version and model are chosen when the transaction is registered and stored with it. A repeated request is analysed the same way, even if a newer profile version or a different model setting has taken over in the meantime.
 - **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried: unreadable ones, results that do not match their request, and requests with values the API never sends (e.g. a negative amount or an unknown context version).
 - **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times or 60 s in total, whichever comes first (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
+- **Preview.** Request/response through Dapr Service Invocation: the caller waits, and a failure is the caller's problem right away. Nothing is stored or queued, so a preview the worker could not answer is simply gone (unlike a transaction's request, which waits in the outbox or in Redis). The API sets its own time limit (3 s, then 504): with the worker down, the sidecar alone retried for 20-30 s before failing.
 - **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`.
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 
@@ -145,4 +162,4 @@ Message examples shared by both test suites are in `tests/contracts`. Both suite
 python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the stack running
 ```
 
-It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: a transaction gets exactly one analysis; with the worker and its sidecar stopped the request waits in Redis and is analysed once they are back; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
+It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
