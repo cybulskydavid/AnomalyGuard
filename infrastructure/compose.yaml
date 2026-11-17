@@ -1,0 +1,41 @@
+# Local development stack.
+#   Everything (API + database):  docker compose -f infrastructure/compose.yaml up -d --build
+#   Database only (API run with `dotnet run`):  docker compose -f infrastructure/compose.yaml up -d postgres
+name: anomaly-guard
+
+services:
+  anomaly-api:
+    build:
+      context: ../src/AnomalyGuard.Api
+    environment:
+      # Development: applies migrations and seeds the demo tenants at startup.
+      ASPNETCORE_ENVIRONMENT: Development
+      # Inside the compose network the database is reached by service name on its container port.
+      # GSS encryption is off because the runtime image has no Kerberos library and Npgsql would log an error probing for it.
+      ConnectionStrings__AnomalyGuard: Host=postgres;Port=5432;Database=anomaly_guard;Username=postgres;Password=postgres;GSS Encryption Mode=Disable
+    ports:
+      # Same host port as the `http` launch profile, so the .http file works for both ways of running.
+      - "127.0.0.1:5261:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: anomaly_guard
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      # 5433 on the host, so it does not collide with a PostgreSQL already listening on 5432.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d anomaly_guard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres-data:

@@ -1,0 +1,28 @@
+using AnomalyGuard.Api.Domain.Accounts;
+using AnomalyGuard.Api.Domain.Customers;
+using AnomalyGuard.Api.Domain.Tenants;
+using AnomalyGuard.Api.Domain.Transactions;
+using Microsoft.EntityFrameworkCore;
+
+namespace AnomalyGuard.Api.Infrastructure.Persistence;
+
+/// <summary>EF Core model of the OLTP schema; mappings live in the Configurations folder.</summary>
+public sealed class AnomalyGuardDbContext(DbContextOptions<AnomalyGuardDbContext> options) : DbContext(options)
+{
+    public DbSet<Transaction> Transactions => Set<Transaction>();
+
+    public DbSet<Analysis> Analyses => Set<Analysis>();
+
+    public DbSet<Account> Accounts => Set<Account>();
+
+    public DbSet<BehavioralProfile> BehavioralProfiles => Set<BehavioralProfile>();
+
+    public DbSet<Customer> Customers => Set<Customer>();
+
+    public DbSet<Tenant> Tenants => Set<Tenant>();
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(AnomalyGuardDbContext).Assembly);
+    }
+}

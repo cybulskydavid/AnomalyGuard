@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/AnomalyGuard.Api/AnomalyGuard.Api.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/AnomalyGuard.Api.IntegrationTests/AnomalyGuard.Api.IntegrationTests.csproj" />
+  </Folder>
+</Solution>

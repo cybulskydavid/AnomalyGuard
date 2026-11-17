@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# A newer push to the same branch or pull request cancels the run that is still in progress.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: dotnet restore
+
+      # Generated migrations are excluded, because they are not formatted by hand.
+      - name: Check formatting
+        run: dotnet format --no-restore --verify-no-changes --exclude src/AnomalyGuard.Api/Infrastructure/Persistence/Migrations
+
+      - name: Build
+        run: dotnet build --no-restore --configuration Release -warnaserror
+
+      # Integration tests start PostgreSQL through Testcontainers; the runner already has Docker.
+      - name: Test
+        run: dotnet test --no-build --configuration Release --logger "trx;LogFileName=results.trx"
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: "**/TestResults/*.trx"
+          if-no-files-found: ignore
+
+  docker-image:
+    name: Build API image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+
+      # Only proves the Dockerfile still builds; the image is not pushed anywhere.
+      - name: Build image
+        run: docker build --tag anomaly-api:ci src/AnomalyGuard.Api
