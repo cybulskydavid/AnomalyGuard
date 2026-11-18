@@ -256,6 +256,28 @@ def scenario_worker_offline() -> None:
     wait_until("the preview to work again", lambda: preview()[0] == 200, 60)
 
 
+def scenario_worker_hangs() -> None:
+    """The API's sidecar ends calls to a hung worker itself (worker-invocation.yaml), then stops trying.
+
+    Without that policy Dapr waits for a hung worker indefinitely, and only the API's own 3 s limit ends
+    the call with 504. A Resiliency that Dapr silently skips (e.g. a second one in the same file) shows
+    up here as that 504.
+    """
+    compose("pause", "anomaly-worker")
+    try:
+        status, _, seconds = preview()
+        assert status == 503 and seconds < 2.8, (
+            f"preview of a hung worker answered {status} after {seconds:.1f} s; the sidecar's policy should end it at about 2.2 s")
+        for _ in range(3):  # three failures in a row open the circuit breaker
+            preview()
+        status, _, seconds = preview()
+        assert status == 503 and seconds < 0.5, (
+            f"with the circuit breaker open the preview answered {status} after {seconds:.1f} s instead of at once")
+    finally:
+        compose("unpause", "anomaly-worker")
+    wait_until("the preview after the circuit breaker closes again", lambda: preview()[0] == 200, 30)
+
+
 def scenario_duplicate_result() -> None:
     transaction_id = register_transaction()
     analysis = wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
@@ -279,6 +301,7 @@ def main() -> int:
         scenario_forged_result_is_rejected,
         scenario_topic_scopes,
         scenario_worker_offline,
+        scenario_worker_hangs,
         scenario_duplicate_result,
     ]
     failed = False

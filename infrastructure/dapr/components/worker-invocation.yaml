@@ -1,0 +1,38 @@
+# Calls to the worker through Service Invocation (the preview; outbound = app -> sidecar -> other app).
+# A file of its own: Dapr 1.19 loaded only the first Resiliency of a multi-document file and silently
+# ignored the rest (measured).
+# Without this policy a hung worker is waited for indefinitely (measured: still no answer after 90 s),
+# and only the API's own limit (Preview:Timeout, 3 s) ends the call. Retrying is safe because the preview
+# only reads.
+apiVersion: dapr.io/v1alpha1
+kind: Resiliency
+metadata:
+  name: worker-invocation
+spec:
+  policies:
+    timeouts:
+      # Per attempt; scoring takes milliseconds. With the retry below a call ends within about 2.2 s,
+      # before the API's own 3 s limit, which stays as a safety net.
+      preview: 1s
+    retries:
+      preview:
+        policy: constant
+        duration: 200ms
+        maxRetries: 1
+    circuitBreakers:
+      # After 3 failures in a row the sidecar fails calls at once for 10 s instead of waiting for a worker
+      # that is down, then lets one call through to test whether it is back.
+      worker:
+        maxRequests: 1
+        timeout: 10s
+        trip: consecutiveFailures >= 3
+  targets:
+    apps:
+      anomaly-worker:
+        timeout: preview
+        retry: preview
+        circuitBreaker: worker
+# Only the API calls the worker. The scope keeps the policy out of the worker's own sidecar, so that it
+# can never apply to anything else there, e.g. to delivering messages to the worker.
+scopes:
+  - anomaly-api

@@ -100,10 +100,12 @@ $c stop anomaly-worker-dapr anomaly-worker
 # ...POST /analysis/preview: 503; POST a transaction: 201...
 $c exec redis redis-cli XINFO GROUPS transaction.analysis-requested.v1   # "lag" = waiting messages
 $c start anomaly-worker anomaly-worker-dapr
-# (for a few seconds the preview may still get 503: the API's sidecar knows the worker's old address)
+# (for a few seconds the preview may still get 503: the API's sidecar knows the worker's old address,
+# or its circuit breaker is still open, for up to 10 s)
 
-# Worker hangs: the preview gives up after 3 s with 504; Dapr itself would keep retrying for 20-30 s.
-$c pause anomaly-worker      # ...POST /analysis/preview...
+# Worker hangs: the API's sidecar ends the call after 1 s, tries once more, and the preview gets 503 after
+# about 2 s. After 3 failures in a row its circuit breaker opens: 503 at once, for 10 s (worker-invocation.yaml).
+$c pause anomaly-worker      # ...POST /analysis/preview, several times...
 $c unpause anomaly-worker
 
 # API sidecar down: the request waits in the outbox and is sent when the sidecar is back
@@ -136,7 +138,7 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
 
 - **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis`, `Outbox` and `Preview` (worker app id, time limit). Override with environment variables, e.g. `Dapr__PubSubName`.
 - **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
-- **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries; `infrastructure/dapr/config/tracing.yaml`: where the sidecars send their spans.
+- **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions, retries of deliveries (`resiliency.yaml`) and of calls to the worker (`worker-invocation.yaml`); `infrastructure/dapr/config/tracing.yaml`: where the sidecars send their spans.
 - **Tracing in the apps:** the standard OpenTelemetry variables in `infrastructure/compose.yaml` (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`). Without them, e.g. in the tests or with `dotnet run`, nothing is collected.
 
 Invalid settings stop the app at startup. The pub/sub name `eventbus` must be the same everywhere.
@@ -148,7 +150,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - **Pinned request.** The profile version and model are chosen when the transaction is registered and stored with it. A repeated request is analysed the same way, even if a newer profile version or a different model setting has taken over in the meantime.
 - **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried: unreadable ones, results that do not match their request, and requests with values the API never sends (e.g. a negative amount or an unknown context version).
 - **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times or 60 s in total, whichever comes first (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
-- **Preview.** Request/response through Dapr Service Invocation: the caller waits, and a failure is the caller's problem right away. Nothing is stored or queued, so a preview the worker could not answer is simply gone (unlike a transaction's request, which waits in the outbox or in Redis). The API sets its own time limit (3 s, then 504): with the worker down, the sidecar alone retried for 20-30 s before failing. A missing feature is a 400, not a `false` or `0` (only `profile` may be left out: cold start), and an answer the API cannot use, e.g. a score that is not a finite number, is a 503.
+- **Preview.** Request/response through Dapr Service Invocation: the caller waits, and a failure is the caller's problem right away. Nothing is stored or queued, so a preview the worker could not answer is simply gone (unlike a transaction's request, which waits in the outbox or in Redis). Dapr limits the call (`worker-invocation.yaml`: 1 s per attempt, one retry, then a circuit breaker); without that policy it waited for a hung worker indefinitely (still nothing after 90 s). The API's own limit (3 s, then 504) stays as a safety net. The policy has a file of its own: Dapr 1.19 silently ignored a second Resiliency in the same file. A missing feature is a 400, not a `false` or `0` (only `profile` may be left out: cold start), and an answer the API cannot use, e.g. a score that is not a finite number, is a 503.
 - **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`. The profile's median and average follow the same rule and range. Between the services they travel as decimal strings (`"5400.00"`): Python reads a JSON number as a float, which keeps only about 15 digits (`9999999999999999.99` would arrive as `10000000000000000`). The worker still reads numbers, exactly, from messages written before this change.
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 - **Topic scopes.** Each app may publish only its own topic: the API the requests, the worker the results (`publishingScopes` and `subscriptionScopes` in `pubsub.yaml`). The sidecar refuses anything else with 403, so not even a compromised API could publish a forged result. A subscriber's sidecar publishes rejected messages to the dead-letter topic itself, so that topic belongs to the subscriber's scope too: left out, the rejected message was redelivered over and over instead of being moved.
@@ -175,4 +177,4 @@ Message examples shared by both test suites are in `tests/contracts`. Both suite
 python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the stack running
 ```
 
-It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
+It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; with the worker hung, the API's sidecar ends the preview in about 2 s and then fails it at once (circuit breaker); a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
