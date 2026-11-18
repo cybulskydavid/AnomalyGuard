@@ -121,8 +121,8 @@ def consumer_lag(topic: str, group: str) -> int:
             current = {}
         current[name] = value
     groups.append(current)
-    group_info = next(g for g in groups if g.get("name") == group)
-    return int(group_info.get("lag") or 0)
+    group_info = next((g for g in groups if g.get("name") == group), None)
+    return 0 if group_info is None else int(group_info.get("lag") or 0)  # no group (yet, or any more): nothing waits
 
 
 def preview() -> tuple[int, dict | None, float]:
@@ -303,6 +303,30 @@ def scenario_unhealthy_api_gets_no_deliveries() -> None:
                "App entered healthy status" in compose("logs", "--since", since, "anomaly-api-dapr"), 30)
 
 
+def scenario_request_survives_a_redis_crash() -> None:
+    """A request waiting in Redis survives kill -9 of Redis: the append-only file (compose.yaml).
+
+    Without it Redis came back from its last snapshot, and the request, already marked as published in
+    the outbox, was gone.
+    """
+    compose("stop", "anomaly-worker-dapr", "anomaly-worker")
+    try:
+        transaction_id = register_transaction("100.00")
+        wait_until("the request to wait in Redis", lambda: consumer_lag(
+            "transaction.analysis-requested.v1", "anomaly-worker") >= 1, 30)
+        compose("kill", "-s", "SIGKILL", "redis")
+        compose("start", "redis")
+        wait_until("Redis to answer again", lambda: redis("PING") == ["PONG"], 30)
+        try:
+            waiting = consumer_lag("transaction.analysis-requested.v1", "anomaly-worker")
+        except RuntimeError:  # the stream itself is gone and redis-cli failed
+            waiting = 0
+        assert waiting >= 1, "the waiting request was lost with the crash of Redis"
+    finally:
+        compose("start", "anomaly-worker", "anomaly-worker-dapr")
+    wait_until("the analysis after the crash", lambda: analysis_of(transaction_id), 120)
+
+
 def scenario_duplicate_result() -> None:
     transaction_id = register_transaction()
     analysis = wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
@@ -327,6 +351,7 @@ def main() -> int:
         scenario_topic_scopes,
         scenario_worker_offline,
         scenario_worker_hangs,
+        scenario_request_survives_a_redis_crash,
         scenario_duplicate_result,
         # Last: the first message after the API recovers arrives only after the 60 s processingTimeout.
         scenario_unhealthy_api_gets_no_deliveries,

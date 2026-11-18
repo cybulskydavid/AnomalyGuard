@@ -141,6 +141,14 @@ $c start postgres
 # Duplicate result: copy the latest result in Redis. The API logs "already stored" and keeps one analysis.
 $c exec redis sh -c 'redis-cli --raw XREVRANGE transaction.analyzed.v1 + - COUNT 1 | sed -n 3p | tr -d "\n" | xargs -0 redis-cli XADD transaction.analyzed.v1 "*" data'
 
+# Redis crashes (kill -9) while a request waits: nothing is lost. Redis writes an append-only file every
+# second, on a volume (compose.yaml). Without it, Redis came back from its last snapshot, and the request,
+# already marked as published in the outbox, was gone.
+$c stop anomaly-worker-dapr anomaly-worker
+# ...POST a transaction...
+$c kill -s SIGKILL redis && $c start redis
+$c start anomaly-worker anomaly-worker-dapr   # the analysis arrives
+
 # Dead letters: messages that failed every retry or were rejected.
 $c exec redis redis-cli XRANGE transaction.analyzed.v1.deadletter - +
 
@@ -170,6 +178,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 - **Topic scopes.** Through the `eventbus` component each app may publish only its own topic: the API the requests, the worker the results (`publishingScopes` and `subscriptionScopes` in `pubsub.yaml`). The sidecar refuses anything else with 403; e.g. the `anomaly-api` sidecar rejects a publish to `transaction.analyzed.v1`. That is all the scopes enforce: code that reaches Redis without the sidecar is not stopped by them. A subscriber's sidecar publishes rejected messages to the dead-letter topic itself, so that topic belongs to the subscriber's scope too: left out, the rejected message was redelivered over and over instead of being moved.
 - **App health check.** The API's sidecar probes `/healthz` every 3 s, and the API checks its database there. After 2 failures in a row Dapr stops delivering messages to the API until a probe succeeds again, so results wait in Redis while the database is down. Measured with the database down for over a minute: with the check, the result was stored once the database was back; without it, it went to the dead-letter topic after the minute of retries. The cost, also measured: the first message after the API recovers is delayed by the `processingTimeout` (60 s), the ones after it are not. The worker has no health check: nothing it depends on can be down without it, and the same delay would follow every pause of the worker.
+- **Broker durability.** Once the outbox has handed a message to Dapr, keeping it is the broker's job. Redis writes an append-only file every second, on a volume, so a crash loses at most the last second and a new container loses nothing. Without that, `kill -9` rolled Redis back to its last snapshot (measured). The sidecars restart by themselves (`restart: unless-stopped`): one that starts while Redis is down exits with a fatal error.
 - **Calls from the sidecar.** The API's event endpoint is reachable on the API's port like any other, so anyone could post a forged result there. Each sidecar sends a shared token (`APP_API_TOKEN` in `compose.yaml`) in the `dapr-api-token` header with every call to its app, and the apps reject calls without it (401). Dapr only sends the token; checking it is the app's job. The public endpoints need no token.
 
 ## Known limitations
@@ -193,4 +202,4 @@ Message examples shared by both test suites are in `tests/contracts`. Both suite
 python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the stack running
 ```
 
-It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; with the worker hung, the API's sidecar ends the preview in about 2 s and then fails it at once (circuit breaker); with the database down the API reports itself unhealthy and its sidecar stops delivering; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
+It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; with the worker hung, the API's sidecar ends the preview in about 2 s and then fails it at once (circuit breaker); with the database down the API reports itself unhealthy and its sidecar stops delivering; a request waiting in Redis survives `kill -9` of Redis; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.

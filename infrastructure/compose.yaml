@@ -11,6 +11,9 @@ x-app-api-token: &app-api-token demo-app-api-token-not-for-production
 
 x-daprd: &daprd
   image: daprio/daprd:1.19.1
+  # A sidecar that cannot reach Redis while it starts exits with a fatal error, and nothing would start it
+  # again. A sidecar stopped by hand (docker compose stop) stays stopped.
+  restart: unless-stopped
   environment:
     APP_API_TOKEN: *app-api-token
   volumes:
@@ -96,8 +99,15 @@ services:
       retries: 30
 
   # Broker behind the Dapr "eventbus" component; the apps never talk to it directly.
+  # Append-only file, written to disk every second, on a volume: a message the broker accepted survives a
+  # crash of Redis (at most the last second is lost) and a new container. Without it, kill -9 rolled Redis
+  # back to its last snapshot, and a request the outbox had already marked as published was gone (measured).
+  # Durability is the broker's configuration; Dapr only hands the message over.
   redis:
     image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec"]
+    volumes:
+      - redis-data:/data
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 2s
@@ -113,3 +123,4 @@ services:
 
 volumes:
   postgres-data:
+  redis-data:
