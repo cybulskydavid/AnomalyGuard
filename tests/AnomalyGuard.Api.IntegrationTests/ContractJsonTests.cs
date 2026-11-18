@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Text;
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 using AnomalyGuard.Api.Domain.Transactions;
@@ -40,7 +42,65 @@ public sealed class ContractJsonTests
     }
 
     [Theory]
+    [InlineData("\"123456789012345678901234.5678\"", "123456789012345678901234.5678")] // 28 digits: still exact
+    [InlineData("0.05", "0.05")]
+    [InlineData("-0.10", "-0.10")]
+    public void Amount_that_fits_a_decimal_is_read_exactly(string literal, string expected)
+    {
+        var amount = Read(literal).MedianAmount;
+
+        Assert.Equal(expected, amount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("\"9999999999999999.990000000000001\"")] // 31 digits: decimal.Parse would round it to ...99.99
+    [InlineData("9999999999999999.990000000000001")]   // the same as a JSON number
+    [InlineData("\"0.00000000000000000000000000001\"")]  // more than 28 decimal places: would become 0
+    [InlineData("12345678901234567890123456789")]     // 29 digits: not every 29-digit value fits, so none is read
+    public void Amount_a_decimal_cannot_hold_exactly_is_rejected_instead_of_rounded(string literal)
+    {
+        var error = Assert.Throws<JsonException>(() => Read(literal));
+        Assert.Equal("$.medianAmount", error.Path);
+    }
+
+    [Theory]
+    [InlineData("9999999999999999.99", true)]
+    [InlineData("9999999999999999.990000000000001", false)]
+    public void Number_split_across_buffer_segments_is_checked_like_any_other(string number, bool accepted)
+    {
+        // Request bodies can arrive in several buffers; a token that spans them has no single ValueSpan.
+        var json = Encoding.UTF8.GetBytes($$"""{"medianAmount": {{number}}, "averageDailyTransactions": 3.2}""");
+        var split = Array.IndexOf(json, (byte)'.'); // inside the number
+        var first = new Segment(json.AsMemory(0, split));
+        var last = first.Append(json.AsMemory(split));
+
+        var read = () =>
+        {
+            var reader = new Utf8JsonReader(new ReadOnlySequence<byte>(first, 0, last, last.Memory.Length));
+            return JsonSerializer.Deserialize<PreviewAnalysisRequest.ProfileData>(ref reader, ContractJson.Options)!;
+        };
+
+        if (accepted)
+            Assert.Equal(Transaction.MaxAmount, read().MedianAmount);
+        else
+            Assert.Throws<JsonException>(read);
+    }
+
+    private sealed class Segment : ReadOnlySequenceSegment<byte>
+    {
+        public Segment(ReadOnlyMemory<byte> memory) => Memory = memory;
+
+        public Segment Append(ReadOnlyMemory<byte> memory)
+        {
+            var next = new Segment(memory) { RunningIndex = RunningIndex + Memory.Length };
+            Next = next;
+            return next;
+        }
+    }
+
+    [Theory]
     [InlineData("\"5.4E+3\"")]
+    [InlineData("5.4E+3")] // a number follows the same rule
     [InlineData("\"5,400.00\"")]
     [InlineData("\" 5400.00\"")]
     [InlineData("\"NaN\"")]

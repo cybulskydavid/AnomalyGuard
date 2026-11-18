@@ -70,6 +70,8 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
     {
         { "amount", -1 },
         { "amount", 1.234 },
+        { "amount", "9999999999999999.990000000000001" },              // would be rounded to a valid amount
+        { "amount", JsonNode.Parse("9999999999999999.990000000000001") }, // the same as a JSON number
         { "currency", "pln" },
         { "currency", null },
         { "transactionsLast5Minutes", -1 },
