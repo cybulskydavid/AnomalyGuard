@@ -9,7 +9,8 @@ public interface IAccountRepository
     /// Locks the account for the rest of the current transaction and returns it, but only if it belongs
     /// to a customer of the given, active tenant. TenantId lives only on customers, so ownership is
     /// always resolved through Account -> Customer. Ownership and tenant status filter the rows before
-    /// locking; a rejected caller must not lock the account or wait for its row lock.
+    /// locking; a rejected caller must not lock the account or wait for its row lock. Both are checked
+    /// again once the lock is granted, so a tenant suspended while the caller waited is rejected too.
     /// </summary>
     /// <remarks>
     /// Must be called inside <see cref="IUnitOfWork.BeginTransactionAsync"/>. Authorized callers for the same account

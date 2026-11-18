@@ -19,7 +19,7 @@ public sealed class AccountRepository(AnomalyGuardDbContext dbContext) : IAccoun
         // NO KEY UPDATE serialises account writers without blocking inserts referencing the account.
         // Return the locked row in the same query. AsNoTracking prevents a previously loaded entity
         // from hiding the status committed by the writer we waited for.
-        return await dbContext.Accounts
+        var account = await dbContext.Accounts
             .FromSql($"""
                 SELECT a.*
                 FROM accounts AS a
@@ -32,5 +32,20 @@ public sealed class AccountRepository(AnomalyGuardDbContext dbContext) : IAccoun
                 """)
             .AsNoTracking()
             .SingleOrDefaultAsync(cancellationToken);
+
+        if (account is null)
+            return null;
+
+        // After waiting for the lock, PostgreSQL re-reads only the locked account row: the customer and
+        // tenant rows above are still the ones seen when the statement started, so a tenant suspended
+        // during the wait looked active. This second statement (READ COMMITTED) sees everything committed
+        // before the lock was granted. A suspension committed after it is not seen, as with any check.
+        var stillAuthorized = await (
+            from customer in dbContext.Customers
+            join tenant in dbContext.Tenants on customer.TenantId equals tenant.Id
+            where customer.Id == account.CustomerId && tenant.Id == tenantId && tenant.Status == TenantStatus.Active
+            select customer.Id).AnyAsync(cancellationToken);
+
+        return stillAuthorized ? account : null;
     }
 }

@@ -93,14 +93,7 @@ public sealed class AccountRepositoryTests(AnomalyGuardApiFactory factory) : ICl
 
         // Observe a real lock wait before committing; starting a task alone does not prove that its
         // SELECT reached PostgreSQL while the account still had an uncommitted status change.
-        await using var observer = new NpgsqlConnection(factory.ConnectionString);
-        await observer.OpenAsync(deadline.Token);
-        await using var blocked = new NpgsqlCommand(
-            "SELECT @writer = ANY(pg_blocking_pids(@reader))", observer);
-        blocked.Parameters.AddWithValue("writer", ((NpgsqlConnection)writerDb.Database.GetDbConnection()).ProcessID);
-        blocked.Parameters.AddWithValue("reader", ((NpgsqlConnection)readerDb.Database.GetDbConnection()).ProcessID);
-        while (await blocked.ExecuteScalarAsync(deadline.Token) is not true)
-            await Task.Delay(10, deadline.Token);
+        await WaitUntilBlockedAsync(readerDb, writerDb, deadline.Token);
 
         await writerTransaction.CommitAsync(deadline.Token);
         var lockedAccount = await readTask;
@@ -109,6 +102,40 @@ public sealed class AccountRepositoryTests(AnomalyGuardApiFactory factory) : ICl
         Assert.Equal(AccountStatus.Closed, lockedAccount.Status);
         Assert.NotSame(trackedAccount, lockedAccount);
         Assert.Equal(AccountStatus.Active, trackedAccount.Status);
+    }
+
+    [Fact]
+    public async Task Tenant_suspended_while_waiting_for_the_lock_is_rejected_after_the_wait()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        await using var writerDb = CreateDbContext();
+        await using var writerTransaction = await writerDb.Database.BeginTransactionAsync();
+        await writerDb.Database.ExecuteSqlAsync($"SELECT 1 FROM accounts WHERE id = {accountId} FOR NO KEY UPDATE");
+
+        await using var readerDb = CreateDbContext();
+        await using var readerTransaction = await readerDb.Database.BeginTransactionAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var readTask = new AccountRepository(readerDb).LockForTenantAsync(accountId, tenantId, deadline.Token);
+        await WaitUntilBlockedAsync(readerDb, writerDb, deadline.Token);
+
+        // The suspension does not touch the account row, so it commits while the reader is still waiting.
+        await factory.WithDbContextAsync(db => db.Tenants.Where(t => t.Id == tenantId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Status, TenantStatus.Suspended)));
+        await writerTransaction.CommitAsync(deadline.Token);
+
+        Assert.Null(await readTask);
+    }
+
+    /// <summary>Returns once PostgreSQL reports that <paramref name="waiting"/> waits for a lock of <paramref name="holder"/>.</summary>
+    private async Task WaitUntilBlockedAsync(DbContext waiting, DbContext holder, CancellationToken cancellationToken)
+    {
+        await using var observer = new NpgsqlConnection(factory.ConnectionString);
+        await observer.OpenAsync(cancellationToken);
+        await using var blocked = new NpgsqlCommand("SELECT @holder = ANY(pg_blocking_pids(@waiting))", observer);
+        blocked.Parameters.AddWithValue("holder", ((NpgsqlConnection)holder.Database.GetDbConnection()).ProcessID);
+        blocked.Parameters.AddWithValue("waiting", ((NpgsqlConnection)waiting.Database.GetDbConnection()).ProcessID);
+        while (await blocked.ExecuteScalarAsync(cancellationToken) is not true)
+            await Task.Delay(10, cancellationToken);
     }
 
     [Fact]
