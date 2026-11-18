@@ -6,6 +6,7 @@ using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
 using AnomalyGuard.Api.Infrastructure.ServiceInvocation;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Options;
 using OpenTelemetry.Trace;
 
@@ -22,10 +23,7 @@ public static class DependencyInjection
         // can still override configuration after this method has run.
         services.AddDbContext<AnomalyGuardDbContext>((provider, options) =>
         {
-            var connectionString = provider.GetRequiredService<IConfiguration>().GetConnectionString(ConnectionStringName)
-                ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
-
-            options.UseNpgsql(connectionString, npgsql => npgsql.ConfigureDataSource(dataSource =>
+            options.UseNpgsql(ConnectionString(provider), npgsql => npgsql.ConfigureDataSource(dataSource =>
                     dataSource.ConfigureTracing(tracing => tracing.ConfigureCommandSpanNameProvider(SqlSpanName.For))))
                 .UseSnakeCaseNamingConvention();
         });
@@ -36,12 +34,19 @@ public static class DependencyInjection
         services.AddScoped<ITransactionReadStore, TransactionReadStore>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
 
-        // Behind /healthz, which the sidecar probes. The time limit keeps a hanging connection attempt
-        // (Npgsql waits up to 15 s by default) from outliving the probe.
-        services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database", timeout: TimeSpan.FromSeconds(2));
+        // Behind /healthz, which the sidecar probes, waiting 2.5 s (--app-health-probe-timeout in
+        // compose.yaml). The check limits itself to about 2 s (see DatabaseHealthCheck); the registration's
+        // time limit is only a token, which opening a connection does not observe.
+        services.AddHealthChecks().Add(new HealthCheckRegistration(
+            "database", provider => new DatabaseHealthCheck(ConnectionString(provider)),
+            failureStatus: null, tags: null, timeout: TimeSpan.FromSeconds(2)));
 
         return services;
     }
+
+    private static string ConnectionString(IServiceProvider provider) =>
+        provider.GetRequiredService<IConfiguration>().GetConnectionString(ConnectionStringName)
+        ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
 
     /// <summary>
     /// Registers the transactional outbox, its background dispatcher and the publisher that talks to the

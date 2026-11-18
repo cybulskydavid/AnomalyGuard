@@ -50,13 +50,15 @@ services:
   # The sidecar joins the app's network namespace: the app reaches it on localhost:3500 (--dapr-http-port,
   # Dapr:HttpEndpoint / DAPR_HTTP_ENDPOINT in the apps) and it reaches the app on localhost:<app-port>.
   # App health check (API only): every 3 s the sidecar probes /healthz, which checks the database; after 2
-  # failures in a row it stops delivering messages to the API until a probe succeeds again. Measured: the
+  # failures in a row it stops delivering messages to the API until a probe succeeds again. The probe waits
+  # 2.5 s: the database check takes at most about 2 s (DatabaseHealthCheck), plus a margin for the HTTP
+  # answer. Dapr's default of 500 ms would count a database answering in 700 ms as an outage. Measured: the
   # first message after the API recovers is then delayed by the processingTimeout (60 s, pubsub.yaml), the
   # ones after it are not. The worker has no such check: nothing it depends on can be down without it, and
   # the same delay would follow every pause of the worker.
   anomaly-api-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-threshold", "2"]
+    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-probe-timeout", "2500", "--app-health-threshold", "2"]
     network_mode: "service:anomaly-api"
 
   anomaly-worker:

@@ -21,7 +21,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 COMPOSE = ["docker", "compose", "-f", "infrastructure/compose.yaml"]
 API = "http://127.0.0.1:5261"
@@ -247,12 +247,16 @@ def step_duplicate() -> None:
     if len(latest) < 3:
         raise SystemExit("  no result in Redis yet; run the 'async' step first")
     result = latest[2]  # entry id, field name "data", the CloudEvent
-    transaction_id = json.loads(result)["data"]["transactionId"]
+    data = json.loads(result)["data"]
+    transaction_id, analysis_id = data["transactionId"], data["analysisId"]
+    # Taken before the copy is added, a second early: --since has whole seconds, and the API may log the
+    # duplicate within the same second.
+    since = (datetime.now(UTC) - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
     redis("XADD", "transaction.analyzed.v1", "*", "data", result)
     say(f"$ redis-cli XADD transaction.analyzed.v1 * data <copy of the latest result for {transaction_id[:8]}...>")
-    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    wait_until(lambda: "already stored" in compose("logs", "--since", since, "anomaly-api"), 30)
-    say("API: 'already stored; acknowledging the duplicate'")
+    acknowledged = f"Analysis {analysis_id} was already stored"  # this analysis, not any duplicate
+    wait_until(lambda: acknowledged in compose("logs", "--since", since, "anomaly-api"), 30)
+    say(f"API: '{acknowledged}; acknowledging the duplicate'")
     say(f"analyses of the transaction: {sql(f'SELECT count(*) FROM analyses WHERE transaction_id = {chr(39)}{transaction_id}{chr(39)}')}")
     pause()
 
