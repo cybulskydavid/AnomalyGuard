@@ -1,9 +1,11 @@
 using AnomalyGuard.Api.Application;
 using AnomalyGuard.Api.Infrastructure;
 using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using AnomalyGuard.Api.Presentation.Endpoints.Analysis;
 using AnomalyGuard.Api.Presentation.Endpoints.Transactions;
 using AnomalyGuard.Api.Presentation.Events;
+using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -17,8 +19,23 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document,
         "The transaction endpoints require the X-Tenant-Id header.";
 
     return Task.CompletedTask;
+}).AddSchemaTransformer((schema, context, _) =>
+{
+    // MoneyJsonConverter hides the type from the schema generator, which would describe an amount as
+    // anything. It is a JSON number; "decimal" (not the default "double") says that it is read exactly.
+    if (context.JsonTypeInfo.Type == typeof(decimal))
+    {
+        schema.Type = JsonSchemaType.Number;
+        schema.Format = "decimal";
+    }
+
+    return Task.CompletedTask;
 }));
 builder.Services.AddProblemDetails();
+// The public API keeps money as JSON numbers, but reads them like the contracts do: an amount with more
+// digits than a decimal holds is a 400 instead of being rounded by the default converter. Every decimal
+// in the public API is a money amount.
+builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(MoneyJsonConverter.PublicApi));
 builder.Services.AddApplication();
 builder.Services.AddPersistence();
 builder.Services.AddMessaging();

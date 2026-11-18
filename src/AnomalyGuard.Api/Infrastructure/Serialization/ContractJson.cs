@@ -12,13 +12,13 @@ public static class ContractJson
     /// "not an anomaly".
     /// <para>
     /// Every decimal in the contracts is a money amount and is written as a decimal string, see
-    /// <see cref="MoneyJsonConverter"/>. A non-money value that must be exact would need its own type.
+    /// <see cref="MoneyJsonConverter.Contract"/>. A non-money value that must be exact would need its own type.
     /// </para>
     /// </summary>
     public static readonly JsonSerializerOptions Options = new(JsonSerializerDefaults.Web)
     {
         RespectRequiredConstructorParameters = true,
         RespectNullableAnnotations = true,
-        Converters = { new MoneyJsonConverter() }
+        Converters = { MoneyJsonConverter.Contract }
     };
 }
