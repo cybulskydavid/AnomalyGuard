@@ -235,6 +235,21 @@ def scenario_topic_scopes() -> None:
                and any(probe in line for line in redis("XRANGE", dead_letters, "-", "+")), 30)
 
 
+def scenario_dead_letters_are_recorded() -> None:
+    """A message rejected on either topic ends up in dead_letters: the API subscribes to both dead-letter topics."""
+    probes = {}
+    for topic in ("transaction.analysis-requested.v1", "transaction.analyzed.v1"):
+        probes[topic] = f"e2e-dead-{uuid.uuid4()}"
+        redis("XADD", topic, "*", "data", json.dumps({
+            "specversion": "1.0", "id": probes[topic], "type": "com.dapr.event.sent", "source": "e2e",
+            "topic": topic, "pubsubname": "eventbus", "datacontenttype": "application/json",
+            "data": {"unreadable": True},
+        }))
+    for topic, event_id in probes.items():
+        wait_until(f"the rejected {topic} message in dead_letters", lambda: sql(
+            f"SELECT topic FROM dead_letters WHERE event_id = '{event_id}'") == topic, 30)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -349,6 +364,7 @@ def main() -> int:
         scenario_one_trace_end_to_end,
         scenario_forged_result_is_rejected,
         scenario_topic_scopes,
+        scenario_dead_letters_are_recorded,
         scenario_worker_offline,
         scenario_worker_hangs,
         scenario_request_survives_a_redis_crash,

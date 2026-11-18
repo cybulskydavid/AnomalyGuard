@@ -1,6 +1,7 @@
 using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using AnomalyGuard.Api.Application.Abstractions.Persistence;
 using AnomalyGuard.Api.Infrastructure.Messaging;
+using AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
@@ -75,6 +76,7 @@ public static class DependencyInjection
         services.AddHostedService<OutboxDispatcher>();
         services.AddScoped<OutboxCleaner>();
         services.AddHostedService<OutboxCleanup>();
+        services.AddScoped<DeadLetterStore>();
 
         return services;
     }

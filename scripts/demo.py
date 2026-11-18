@@ -8,7 +8,7 @@ repository root:
     python3 scripts/demo.py outage hung      # only these steps, in this order
     python3 scripts/demo.py --auto           # no pauses, e.g. to rehearse or to check the stack
 
-Steps: sidecars, async, sync, outage, hung, duplicate, security. Each prints what it does and what came
+Steps: sidecars, async, sync, outage, hung, duplicate, deadletters, security. Each prints what it does and what came
 back, then waits for Enter, so the talk sets the pace. Requests carry a fresh trace id, and the step
 prints its link in Jaeger. Standard library only; needs Docker, and the curlimages/curl image for the
 API sidecar's metadata (pull it before the talk: the API image has no HTTP client).
@@ -175,7 +175,8 @@ def step_sidecars() -> None:
             say(f"  component    {component['name']}: {component['type']}")
         for subscription in meta.get("subscriptions", []):
             routes = ", ".join(rule.get("path", "?") for rule in subscription.get("rules", []))
-            say(f"  subscription {subscription['topic']} -> {routes} (dead letters: {subscription.get('deadLetterTopic')})")
+            dead_letters = f" (dead letters: {subscription['deadLetterTopic']})" if subscription.get("deadLetterTopic") else ""
+            say(f"  subscription {subscription['topic']} -> {routes}{dead_letters}")
         for resiliency in meta.get("resiliencies", []):
             say(f"  resiliency   {resiliency.get('name', resiliency)}")
     say("The apps know none of this: they only call localhost:3500.")
@@ -261,6 +262,23 @@ def step_duplicate() -> None:
     pause()
 
 
+def step_deadletters() -> None:
+    title("Dead letters: Dapr moves what cannot be processed, the API records it")
+    event_id = f"demo-unreadable-{uuid.uuid4().hex[:8]}"
+    redis("XADD", "transaction.analyzed.v1", "*", "data", json.dumps({
+        "specversion": "1.0", "id": event_id, "type": "com.dapr.event.sent", "source": "demo",
+        "topic": "transaction.analyzed.v1", "pubsubname": "eventbus",
+        "datacontenttype": "application/json", "data": {"unreadable": True},
+    }))
+    say(f"$ redis-cli XADD transaction.analyzed.v1 * data <an unreadable result, id {event_id}>")
+    say("the API answers DROP; its sidecar moves the message to transaction.analyzed.v1.deadletter,")
+    say("delivers it to the API again, and the API records it")
+    # Up to 90 s: the first message after the API recovers can wait out the 60 s processingTimeout.
+    row = wait_until(lambda: sql(f"SELECT topic || ' | ' || received_at FROM dead_letters WHERE event_id = '{event_id}'"), 90)
+    say(f"dead_letters: {row}")
+    pause()
+
+
 def step_security() -> None:
     title("Only the sidecar may call the apps, and each app may publish only its own topic")
     forged = {"data": {"analysisId": str(uuid.uuid4())}}
@@ -273,7 +291,7 @@ def step_security() -> None:
 
 STEPS = {
     "sidecars": step_sidecars, "async": step_async, "sync": step_sync, "outage": step_outage,
-    "hung": step_hung, "duplicate": step_duplicate, "security": step_security,
+    "hung": step_hung, "duplicate": step_duplicate, "deadletters": step_deadletters, "security": step_security,
 }
 
 
