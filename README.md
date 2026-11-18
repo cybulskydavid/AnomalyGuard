@@ -32,7 +32,7 @@ Needs Docker. Run from the repository root:
 c="docker compose -f infrastructure/compose.yaml"
 
 $c up -d --build     # start everything (also after every code change)
-$c ps                # 6 services "Up"
+$c ps                # 7 services "Up"
 $c down              # stop; add -v to also delete the database
 ```
 
@@ -81,6 +81,12 @@ curl -s -X POST http://localhost:5261/analysis/preview \
   -d @tests/contracts/analysis-preview.request.json
 ```
 
+## Tracing
+
+Jaeger shows the traces at <http://localhost:16686> (kept in memory only). Both sidecars send their spans there over OTLP (`infrastructure/dapr/config/tracing.yaml`, every trace sampled), and Dapr passes the trace context (`traceparent`) on: in a header for Service Invocation, in the CloudEvent for Pub/Sub.
+
+Dapr follows the caller's sampling decision: a call that carries a `traceparent` marked as not sampled is not traced. The API sends such a header from inside an HTTP request even without OpenTelemetry, so the preview leaves no trace, and a transaction shows up as two unconnected traces, request and result, with the sidecar hops only.
+
 ## Failure scenarios
 
 ```bash
@@ -126,7 +132,7 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
 
 - **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis`, `Outbox` and `Preview` (worker app id, time limit). Override with environment variables, e.g. `Dapr__PubSubName`.
 - **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
-- **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries.
+- **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries; `infrastructure/dapr/config/tracing.yaml`: where the sidecars send their spans.
 
 Invalid settings stop the app at startup. The pub/sub name `eventbus` must be the same everywhere.
 
