@@ -11,9 +11,10 @@ from fastapi import APIRouter
 
 from app.contracts import AnalysisPreviewRequest, AnalysisPreviewResponse
 from app.inference import Baseline, Features, predict
+from app.json_body import ExactJsonRoute
 
 logger = logging.getLogger("anomaly_worker.preview")
-router = APIRouter()
+router = APIRouter(route_class=ExactJsonRoute)  # numbers read exactly, see app.json_body
 
 
 def features_of(request: AnalysisPreviewRequest) -> Features:

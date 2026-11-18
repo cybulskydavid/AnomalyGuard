@@ -7,7 +7,7 @@
   "accountId": "55555555-5555-4555-8555-555555555555",
   "transactionId": "66666666-6666-4666-8666-666666666666",
   "transaction": {
-    "amount": 5400.00,
+    "amount": "5400.00",
     "currency": "PLN",
     "merchantId": "merchant-17",
     "merchantCategory": "electronics",
@@ -18,7 +18,7 @@
     "transactionsLast5Minutes": 4,
     "transactionsLastHour": 12,
     "transactionsLast24Hours": 30,
-    "amountSpentTodaySameCurrency": 1750.00,
+    "amountSpentTodaySameCurrency": "1750.00",
     "minutesSinceLastTransaction": 2.5,
     "isNewMerchant": true,
     "calculatedAt": "2026-11-15T10:00:01+00:00"
@@ -26,8 +26,8 @@
   "behavioralProfile": {
     "profileId": "77777777-7777-4777-8777-777777777777",
     "version": 3,
-    "medianAmount": 120.00,
-    "averageAmount": 150.00,
+    "medianAmount": "120.00",
+    "averageAmount": "150.00",
     "averageDailyTransactions": 3.2
   },
   "profileWasStale": false,

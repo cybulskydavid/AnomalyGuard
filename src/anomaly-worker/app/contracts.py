@@ -5,12 +5,13 @@ Invocation. Golden examples live in tests/contracts at the repository root and a
 tests on both sides.
 """
 
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 ANALYSIS_REQUESTED_TOPIC = "transaction.analysis-requested.v1"
@@ -25,9 +26,30 @@ class Contract(BaseModel):
 # The constraints repeat what the .NET API guarantees for the data it sends (see the domain model).
 # A message that breaks them was not produced by that code, so it is rejected instead of scored.
 NonNegativeInt = Annotated[int, Field(ge=0)]
+
+_DECIMAL_STRING = re.compile(r"-?[0-9]+(\.[0-9]+)?")
+
+
+def _exact_money(value: object) -> object:
+    """Money arrives as a decimal string, e.g. "5400.00", so no reader has to trust a binary float.
+
+    TRANSITION: a JSON number is still accepted, read exactly by app.json_body, because messages written
+    before the contract change (in the API's outbox or in Redis) carry numbers. Once none are left, accept
+    only strings. A float is always rejected: it has already lost digits.
+    """
+    if isinstance(value, str):
+        if not _DECIMAL_STRING.fullmatch(value):
+            raise ValueError('money must be a plain decimal string such as "5400.00"')
+        return value
+    if isinstance(value, bool) or not isinstance(value, (Decimal, int)):
+        raise ValueError("money must be a decimal string, not a binary float or another type")
+    return value
+
+
+Money = Annotated[Decimal, BeforeValidator(_exact_money)]
 # Every money value has at most two decimal places: payment amounts, sums and profile statistics alike.
-PaymentAmount = Annotated[Decimal, Field(gt=0, decimal_places=2)]
-NonNegativeAmount = Annotated[Decimal, Field(ge=0, decimal_places=2)]
+PaymentAmount = Annotated[Money, Field(gt=0, decimal_places=2)]
+NonNegativeAmount = Annotated[Money, Field(ge=0, decimal_places=2)]
 CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 
 

@@ -1,11 +1,11 @@
 {
-  "amount": 5400.00,
+  "amount": "5400.00",
   "currency": "PLN",
   "transactionsLast5Minutes": 4,
   "transactionsLast24Hours": 30,
   "isNewMerchant": true,
   "profile": {
-    "medianAmount": 120.00,
+    "medianAmount": "120.00",
     "averageDailyTransactions": 3.2
   }
 }

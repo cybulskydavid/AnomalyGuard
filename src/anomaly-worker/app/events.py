@@ -13,10 +13,11 @@ from pydantic import ValidationError
 
 from app.contracts import ANALYSIS_REQUESTED_TOPIC, AnalysisRequestedV1, ResultData, TransactionAnalyzedV1
 from app.inference import FEATURE_SCHEMA_VERSION, MODEL_VERSION, Baseline, Features, predict
+from app.json_body import ExactJsonRoute
 from app.publisher import PublishError
 
 logger = logging.getLogger("anomaly_worker.events")
-router = APIRouter()
+router = APIRouter(route_class=ExactJsonRoute)  # numbers read exactly, see app.json_body
 
 SUCCESS = {"status": "SUCCESS"}
 RETRY = {"status": "RETRY"}

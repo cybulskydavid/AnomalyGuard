@@ -51,6 +51,21 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
         Assert.Equal(before, await CountRowsAsync());
     }
 
+    [Fact]
+    public async Task Amounts_may_also_be_sent_as_json_numbers()
+    {
+        // The contract writes money as strings; a client of the public endpoint may still send numbers.
+        var request = ContractRequest();
+        request["amount"] = 5400.10m;
+        request["profile"]!["medianAmount"] = 120.00m;
+
+        var response = await PreviewAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(5400.10m, factory.PreviewClient.LastRequest?.Amount);
+        Assert.Equal(120.00m, factory.PreviewClient.LastRequest?.Profile?.MedianAmount);
+    }
+
     public static TheoryData<string, JsonNode?> InvalidFeatures => new()
     {
         { "amount", -1 },
