@@ -83,9 +83,13 @@ curl -s -X POST http://localhost:5261/analysis/preview \
 
 ## Tracing
 
-Jaeger shows the traces at <http://localhost:16686> (kept in memory only). The sidecars and the apps send their spans there over OTLP: the sidecars as set in `infrastructure/dapr/config/tracing.yaml` (every trace sampled), the apps through OpenTelemetry (`OTEL_*` variables in `compose.yaml`; without them the apps collect nothing). A preview is one trace through both sidecars into the worker. A request and its result are one trace too, from the publish to the stored analysis, with the SQL statements on the way. Registering the transaction is a trace of its own, because the outbox publishes later, from a background loop that does not know the request.
+Jaeger shows the traces at <http://localhost:16686> (kept in memory only). The sidecars and the apps send their spans there over OTLP: the sidecars as set in `infrastructure/dapr/config/tracing.yaml` (every trace sampled), the apps through OpenTelemetry (`OTEL_*` variables in `compose.yaml`; without them the apps collect nothing). A registered transaction is one trace: the request with its SQL statements, the publish from the outbox, both sidecars, the worker and the stored analysis. A preview is one trace through both sidecars into the worker.
 
-Dapr passes the trace context (`traceparent`) on, in a header for Service Invocation and in the CloudEvent for Pub/Sub, and records the sidecar hops. The apps have to continue it: read it from the incoming request and send it with every call to the sidecar, which their OpenTelemetry instrumentation does. Dapr also follows the caller's sampling decision: before the apps were instrumented, .NET sent a `traceparent` marked as not sampled from inside a request, and the preview was not traced at all.
+Dapr passes the trace context (`traceparent`) on, in a header for Service Invocation and in the CloudEvent for Pub/Sub, and records the sidecar hops. The rest is the apps' work:
+
+- **Continue the context:** read it from each incoming request and send it with every call to the sidecar. The OpenTelemetry instrumentation of ASP.NET Core, `HttpClient`, FastAPI and `httpx` does this.
+- **Carry it across the outbox:** the message is published later, by a background loop that does not know the request. The outbox row stores the request's `traceparent`, and the publish continues it; without that, the analysis would start a trace of its own. The loop's polling is not traced, only the publishing.
+- **Decide the sampling:** Dapr follows the caller. Before the apps were instrumented, .NET sent a `traceparent` marked as not sampled from inside a request, and the preview was not traced at all.
 
 ## Failure scenarios
 
@@ -169,4 +173,4 @@ Message examples shared by both test suites are in `tests/contracts`. Both suite
 python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the stack running
 ```
 
-It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
+It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.

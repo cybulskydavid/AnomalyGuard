@@ -89,6 +89,8 @@ public static class DependencyInjection
             .AddHttpClientInstrumentation()
             // The SQL statements, which Npgsql reports itself.
             .AddSource("Npgsql")
+            // The outbox publishing, as part of the trace of the request that wrote the message.
+            .AddSource(OutboxPublisher.ActivitySourceName)
             .AddOtlpExporter());
 
         return services;
