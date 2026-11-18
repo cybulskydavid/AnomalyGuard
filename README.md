@@ -98,7 +98,7 @@ Each step prints its link in Jaeger. `--auto` runs without pauses, and step name
 
 ## Tracing
 
-Jaeger shows the traces at <http://localhost:16686> (kept in memory only). The sidecars and the apps send their spans there over OTLP: the sidecars as set in `infrastructure/dapr/config/tracing.yaml` (every trace sampled), the apps through OpenTelemetry (`OTEL_*` variables in `compose.yaml`; without them the apps collect nothing). A registered transaction is one trace: the request with its SQL statements, the publish from the outbox, both sidecars, the worker and the stored analysis. A preview is one trace through both sidecars into the worker.
+Jaeger shows the traces at <http://localhost:16686> (kept in memory only). The sidecars and the apps send their spans there over OTLP: the sidecars as set in `infrastructure/dapr/config/tracing.yaml` (every trace sampled), the apps through OpenTelemetry (`OTEL_*` variables in `compose.yaml`; without them the apps collect nothing). A registered transaction is one trace: the request with its SQL statements, the publish from the outbox, both sidecars, the worker and the stored analysis. A preview is one trace through both sidecars into the worker. Left out as noise: health probes, the sidecar's startup calls, and the API reference (`/swagger`, `/openapi`).
 
 Dapr passes the trace context (`traceparent`) on, in a header for Service Invocation and in the CloudEvent for Pub/Sub, and records the sidecar hops. The rest is the apps' work:
 

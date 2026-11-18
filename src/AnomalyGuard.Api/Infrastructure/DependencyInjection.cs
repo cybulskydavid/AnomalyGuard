@@ -93,11 +93,8 @@ public static class DependencyInjection
 
         services.AddOpenTelemetry().WithTracing(tracing => tracing
             // Incoming requests, including the deliveries from the sidecar, which carry the trace context
-            // the publisher's sidecar put into the CloudEvent. Not traced: the sidecar's health probes
-            // (/healthz, every few seconds) and its startup calls to /dapr/config and /dapr/subscribe,
-            // which the app does not have (404).
-            .AddAspNetCoreInstrumentation(options => options.Filter = context =>
-                !context.Request.Path.StartsWithSegments("/dapr") && !context.Request.Path.StartsWithSegments("/healthz"))
+            // the publisher's sidecar put into the CloudEvent; see IsTraced for what is left out.
+            .AddAspNetCoreInstrumentation(options => options.Filter = context => IsTraced(context.Request.Path))
             // Calls to the sidecar. The traceparent header lets Dapr continue the trace, and tells it that
             // the trace is sampled: Dapr follows the caller's decision.
             .AddHttpClientInstrumentation()
@@ -109,6 +106,16 @@ public static class DependencyInjection
 
         return services;
     }
+
+    /// <summary>
+    /// Whether an incoming request gets a trace. Left out, as noise around the requests that matter: the
+    /// sidecar's health probes (/healthz, every few seconds), its startup calls to /dapr/config and
+    /// /dapr/subscribe (the app has neither, 404), and the API reference with its document (/swagger,
+    /// /openapi), which would otherwise add traces every time someone opens it during the demo.
+    /// </summary>
+    internal static bool IsTraced(PathString path) =>
+        !path.StartsWithSegments("/healthz") && !path.StartsWithSegments("/dapr")
+        && !path.StartsWithSegments("/swagger") && !path.StartsWithSegments("/openapi");
 
     /// <summary>
     /// Registers the synchronous worker call through Dapr Service Invocation (configuration sections
