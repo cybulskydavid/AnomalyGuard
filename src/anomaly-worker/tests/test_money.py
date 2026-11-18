@@ -20,6 +20,7 @@ JSON = {"content-type": "application/json"}
 
 LARGEST = "9999999999999999.99"  # Transaction.MaxAmount in the API; a float reads it as 1e16
 TOO_PRECISE = "1234567890123456.789"  # three decimal places; a float reads it as ...456.8, which would pass
+HUGE_EXPONENT = "1e9999999999999999999"  # valid JSON, but beyond what Decimal can hold
 PLACEHOLDER = "@@literal@@"
 
 
@@ -71,6 +72,7 @@ def test_largest_amount_is_read_exactly(request_message, literal):
         pytest.param('"NaN"', "DROP", id="NaN as a string"),
         pytest.param("true", "DROP", id="boolean"),
         pytest.param("Infinity", "DROP", id="JSON constant that is not JSON"),
+        pytest.param(HUGE_EXPONENT, "DROP", id="number too large for Decimal"),
     ],
 )
 def test_amount_in_a_pub_sub_message(client, request_message, literal, status):
@@ -89,6 +91,7 @@ def test_amount_in_a_pub_sub_message(client, request_message, literal, status):
         pytest.param(TOO_PRECISE, 422, id="number with 3 decimal places beyond float precision"),
         pytest.param('"120,00"', 422, id="decimal comma"),
         pytest.param("Infinity", 422, id="JSON constant that is not JSON"),
+        pytest.param(HUGE_EXPONENT, 422, id="number too large for Decimal"),
     ],
 )
 def test_median_in_a_preview_request(client, literal, status_code):
@@ -102,3 +105,14 @@ def test_float_is_never_accepted_as_money():
     # Whatever parsed the JSON, a float has already lost digits.
     with pytest.raises(ValidationError, match="not a binary float"):
         PreviewProfile.model_validate({"medianAmount": 120.0, "averageDailyTransactions": 3.2})
+
+
+def test_body_nested_too_deeply_is_dropped_instead_of_failing(client):
+    # Python's parser gives up with a RecursionError, which is not a ValueError: without handling it the
+    # delivery would fail with a 500, and Dapr would retry a message that can never be read.
+    body = '{"data": ' + "[" * 100_000 + "]" * 100_000 + "}"
+
+    response = client.post(EVENTS, content=body, headers=JSON)
+
+    assert response.status_code == 200
+    assert response.json() == {"status": "DROP"}

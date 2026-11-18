@@ -11,7 +11,7 @@ Both transport adapters use it through `APIRouter(route_class=ExactJsonRoute)`.
 
 import json
 from collections.abc import Callable, Coroutine
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from fastapi import Request, Response
@@ -23,9 +23,26 @@ def _reject_constant(name: str) -> Any:
     raise json.JSONDecodeError(f"{name} is not valid JSON", name, 0)
 
 
+def _decimal(token: str) -> Decimal:
+    try:
+        return Decimal(token)
+    except InvalidOperation as error:
+        # Valid JSON that Decimal cannot hold, e.g. 1e9999999999999999999. InvalidOperation is not a
+        # ValueError, so it would escape the adapters' handling of unreadable bodies (a 500, which Dapr
+        # retries). A JSONDecodeError is what they already treat as unreadable: DROP, or FastAPI's 422.
+        raise json.JSONDecodeError(f"number {token[:40]} is out of range", token, 0) from error
+
+
 def loads(body: bytes | str) -> Any:
-    """Parses JSON with every non-integer number as an exact Decimal (integers are ints, also exact)."""
-    return json.loads(body, parse_float=Decimal, parse_constant=_reject_constant)
+    """Parses JSON with every non-integer number as an exact Decimal (integers are ints, also exact).
+
+    Every failure is a ValueError (JSONDecodeError), which the adapters treat as an unreadable body.
+    """
+    try:
+        return json.loads(body, parse_float=_decimal, parse_constant=_reject_constant)
+    except RecursionError as error:
+        # Nested too deeply for Python's parser; like InvalidOperation, not a ValueError on its own.
+        raise json.JSONDecodeError("JSON is nested too deeply", "", 0) from error
 
 
 class ExactJsonRequest(Request):
