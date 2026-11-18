@@ -188,6 +188,15 @@ def scenario_one_trace_end_to_end() -> None:
                lambda: expected <= spans_of_trace(trace_id), 60)
 
 
+def scenario_forged_result_is_rejected() -> None:
+    """The API's event endpoint is reachable on its port, but only calls carrying the sidecar's token count."""
+    forged = {"data": json.loads((CONTRACTS / "transaction-analyzed.v1.json").read_text())}
+    status, _ = request("POST", "/events/transaction-analyzed", forged)
+    assert status == 401, f"a result posted without the sidecar's token got {status}"
+    status, _ = request("POST", "/events/transaction-analyzed", forged, {"dapr-api-token": "a guess"})
+    assert status == 401, f"a result posted with a wrong token got {status}"
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -233,6 +242,7 @@ def main() -> int:
         scenario_preview_answers_and_stores_nothing,
         scenario_analysis_arrives,
         scenario_one_trace_end_to_end,
+        scenario_forged_result_is_rejected,
         scenario_worker_offline,
         scenario_duplicate_result,
     ]

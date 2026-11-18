@@ -24,4 +24,11 @@ public sealed class DaprOptions
     /// </summary>
     [Range(typeof(TimeSpan), "00:00:00.1", "00:01:00")]
     public TimeSpan PublishTimeout { get; init; }
+
+    /// <summary>
+    /// The token the sidecar sends in the dapr-api-token header on every call to the app: its
+    /// APP_API_TOKEN. When set, the endpoints only the sidecar calls reject requests without it. Not set,
+    /// e.g. in the tests or when the API runs without Dapr, nothing is checked.
+    /// </summary>
+    public string? AppApiToken { get; init; }
 }

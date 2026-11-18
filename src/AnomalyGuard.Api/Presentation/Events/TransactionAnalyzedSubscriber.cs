@@ -14,8 +14,8 @@ namespace AnomalyGuard.Api.Presentation.Events;
 /// The response is the acknowledgement Dapr acts on: SUCCESS removes the message, DROP discards a message
 /// that can never succeed, and an unhandled exception (500) makes Dapr redeliver it later. SUCCESS is
 /// returned only after the analysis is committed.
-/// NOT production-secure: the endpoint has no authentication, so whoever reaches the app port can post
-/// results. They are still only stored if they match a pinned request.
+/// Only the sidecar may call it (<see cref="DaprAppToken"/>), and a result is still only stored if it
+/// matches a pinned request.
 /// </remarks>
 public static class TransactionAnalyzedSubscriber
 {
@@ -24,7 +24,7 @@ public static class TransactionAnalyzedSubscriber
     public static IEndpointRouteBuilder MapEventSubscribers(this IEndpointRouteBuilder app)
     {
         // Called by the sidecar, not by API clients, so it is left out of the OpenAPI document.
-        app.MapPost(Route, HandleAsync).ExcludeFromDescription();
+        app.MapPost(Route, HandleAsync).RequireDaprAppToken().ExcludeFromDescription();
 
         return app;
     }

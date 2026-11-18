@@ -5,8 +5,14 @@
 #                   docker compose -f infrastructure/compose.yaml up -d postgres
 name: anomaly-guard
 
+# Shared secret: each sidecar sends it to its app in the dapr-api-token header, and the apps admit only
+# calls that carry it. A demo value; in production it would come from a secret store.
+x-app-api-token: &app-api-token demo-app-api-token-not-for-production
+
 x-daprd: &daprd
   image: daprio/daprd:1.19.1
+  environment:
+    APP_API_TOKEN: *app-api-token
   volumes:
     - ./dapr/components:/components:ro
     - ./dapr/config:/config:ro
@@ -28,6 +34,8 @@ services:
       # Inside the compose network the database is reached by service name on its container port.
       # GSS encryption is off because the runtime image has no Kerberos library and Npgsql would log an error probing for it.
       ConnectionStrings__AnomalyGuard: Host=postgres;Port=5432;Database=anomaly_guard;Username=postgres;Password=postgres;GSS Encryption Mode=Disable
+      # The token the sidecar sends; the event endpoint rejects calls without it.
+      Dapr__AppApiToken: *app-api-token
       # OpenTelemetry (standard variables, read by the SDK): traces go to Jaeger like the sidecars' spans.
       OTEL_SERVICE_NAME: anomaly-api
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -54,6 +62,7 @@ services:
       DAPR_HTTP_ENDPOINT: http://localhost:3500
       PUBSUB_NAME: eventbus  # metadata.name in dapr/components/pubsub.yaml
       PUBLISH_TIMEOUT_SECONDS: "5"
+      APP_API_TOKEN: *app-api-token  # the token the sidecar sends; calls without it are rejected
       OTEL_SERVICE_NAME: anomaly-worker
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
 
