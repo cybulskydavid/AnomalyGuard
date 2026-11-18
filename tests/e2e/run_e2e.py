@@ -71,9 +71,13 @@ def timed_request(
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             content = response.read()
-            return response.status, json.loads(content) if content else None, time.monotonic() - started
+            status = response.status
     except urllib.error.HTTPError as error:
         return error.code, None, time.monotonic() - started
+    try:
+        return status, json.loads(content) if content else None, time.monotonic() - started
+    except json.JSONDecodeError:  # e.g. /healthz answers plain text
+        return status, None, time.monotonic() - started
 
 
 def sql(query: str) -> str:
@@ -278,6 +282,27 @@ def scenario_worker_hangs() -> None:
     wait_until("the preview after the circuit breaker closes again", lambda: preview()[0] == 200, 30)
 
 
+def scenario_unhealthy_api_gets_no_deliveries() -> None:
+    """With the database down the API reports itself unhealthy, and its sidecar stops delivering to it.
+
+    Measured by hand, since it takes over a minute: a result arriving while the database is down then
+    waits in Redis and is stored once the database is back; without the health check it went to the
+    dead-letter topic after the minute of retries. The first message after the API recovers is delayed
+    by the processingTimeout (60 s), which is why this scenario runs last.
+    """
+    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    compose("stop", "postgres")
+    try:
+        wait_until("the API to report itself unhealthy", lambda: request("GET", "/healthz")[0] == 503, 30)
+        wait_until("the API's sidecar to stop delivering", lambda:
+                   "App entered un-healthy status" in compose("logs", "--since", since, "anomaly-api-dapr"), 30)
+    finally:
+        compose("start", "postgres")
+    wait_until("the API to be healthy again", lambda: request("GET", "/healthz")[0] == 200, 60)
+    wait_until("the API's sidecar to deliver again", lambda:
+               "App entered healthy status" in compose("logs", "--since", since, "anomaly-api-dapr"), 30)
+
+
 def scenario_duplicate_result() -> None:
     transaction_id = register_transaction()
     analysis = wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
@@ -303,6 +328,8 @@ def main() -> int:
         scenario_worker_offline,
         scenario_worker_hangs,
         scenario_duplicate_result,
+        # Last: the first message after the API recovers arrives only after the 60 s processingTimeout.
+        scenario_unhealthy_api_gets_no_deliveries,
     ]
     failed = False
     try:

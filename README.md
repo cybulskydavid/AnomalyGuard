@@ -130,8 +130,9 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
   "SELECT topic, failed_attempts, last_error FROM outbox_messages WHERE published_at IS NULL"
 $c start anomaly-api-dapr
 
-# Database down when a result arrives: Dapr retries every 5 s.
-# Back within a minute: the result is stored. Later: it goes to the dead-letter topic.
+# Database down when a result arrives: the API's /healthz fails, and its sidecar stops delivering to it
+# (app health check). The result waits in Redis however long the database is down, and is stored once it is
+# back. The first message after that arrives only after 60 s (see Design notes).
 $c stop anomaly-worker-dapr anomaly-worker
 # ...POST a transaction...
 $c stop postgres && $c start anomaly-worker anomaly-worker-dapr
@@ -168,6 +169,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`. The profile's median and average follow the same rule and range. Between the services they travel as decimal strings (`"5400.00"`): Python reads a JSON number as a float, which keeps only about 15 digits (`9999999999999999.99` would arrive as `10000000000000000`). The worker still reads numbers, exactly, from messages written before this change.
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 - **Topic scopes.** Each app may publish only its own topic: the API the requests, the worker the results (`publishingScopes` and `subscriptionScopes` in `pubsub.yaml`). The sidecar refuses anything else with 403, so not even a compromised API could publish a forged result. A subscriber's sidecar publishes rejected messages to the dead-letter topic itself, so that topic belongs to the subscriber's scope too: left out, the rejected message was redelivered over and over instead of being moved.
+- **App health check.** The API's sidecar probes `/healthz` every 3 s, and the API checks its database there. After 2 failures in a row Dapr stops delivering messages to the API until a probe succeeds again, so results wait in Redis while the database is down. Measured with the database down for over a minute: with the check, the result was stored once the database was back; without it, it went to the dead-letter topic after the minute of retries. The cost, also measured: the first message after the API recovers is delayed by the `processingTimeout` (60 s), the ones after it are not. The worker has no health check: nothing it depends on can be down without it, and the same delay would follow every pause of the worker.
 - **Calls from the sidecar.** The API's event endpoint is reachable on the API's port like any other, so anyone could post a forged result there. Each sidecar sends a shared token (`APP_API_TOKEN` in `compose.yaml`) in the `dapr-api-token` header with every call to its app, and the apps reject calls without it (401). Dapr only sends the token; checking it is the app's job. The public endpoints need no token.
 
 ## Known limitations
@@ -191,4 +193,4 @@ Message examples shared by both test suites are in `tests/contracts`. Both suite
 python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the stack running
 ```
 
-It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; with the worker hung, the API's sidecar ends the preview in about 2 s and then fails it at once (circuit breaker); a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
+It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; with the worker hung, the API's sidecar ends the preview in about 2 s and then fails it at once (circuit breaker); with the database down the API reports itself unhealthy and its sidecar stops delivering; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.

@@ -36,6 +36,10 @@ public static class DependencyInjection
         services.AddScoped<ITransactionReadStore, TransactionReadStore>();
         services.AddScoped<IUnitOfWork, UnitOfWork>();
 
+        // Behind /healthz, which the sidecar probes. The time limit keeps a hanging connection attempt
+        // (Npgsql waits up to 15 s by default) from outliving the probe.
+        services.AddHealthChecks().AddCheck<DatabaseHealthCheck>("database", timeout: TimeSpan.FromSeconds(2));
+
         return services;
     }
 
@@ -80,10 +84,11 @@ public static class DependencyInjection
 
         services.AddOpenTelemetry().WithTracing(tracing => tracing
             // Incoming requests, including the deliveries from the sidecar, which carry the trace context
-            // the publisher's sidecar put into the CloudEvent. At startup the sidecar also asks for
-            // /dapr/config and /dapr/subscribe, which the app does not have (404): not traced.
-            .AddAspNetCoreInstrumentation(options =>
-                options.Filter = context => !context.Request.Path.StartsWithSegments("/dapr"))
+            // the publisher's sidecar put into the CloudEvent. Not traced: the sidecar's health probes
+            // (/healthz, every few seconds) and its startup calls to /dapr/config and /dapr/subscribe,
+            // which the app does not have (404).
+            .AddAspNetCoreInstrumentation(options => options.Filter = context =>
+                !context.Request.Path.StartsWithSegments("/dapr") && !context.Request.Path.StartsWithSegments("/healthz"))
             // Calls to the sidecar. The traceparent header lets Dapr continue the trace, and tells it that
             // the trace is sampled: Dapr follows the caller's decision.
             .AddHttpClientInstrumentation()
