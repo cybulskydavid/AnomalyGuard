@@ -3,6 +3,7 @@ using AnomalyGuard.Api.Domain.Customers;
 using AnomalyGuard.Api.Domain.Tenants;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using System.Text.Json;
+using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
 using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Infrastructure.Messaging;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
@@ -27,6 +28,9 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
     private readonly PostgreSqlContainer _postgres = new PostgreSqlBuilder("postgres:17-alpine").Build();
 
     public RecordingMessagePublisher Publisher { get; } = new();
+
+    /// <summary>Answers POST /analysis/preview instead of the worker behind Dapr Service Invocation.</summary>
+    public FakeAnalysisPreviewClient PreviewClient { get; } = new();
 
     /// <summary>The time at which <see cref="Clock"/> starts.</summary>
     public static readonly DateTimeOffset Start = new(2026, 11, 10, 12, 0, 0, TimeSpan.Zero);
@@ -57,6 +61,7 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<IMessagePublisher>(Publisher);
+            services.AddSingleton<IAnalysisPreviewClient>(PreviewClient);
             services.AddSingleton<TimeProvider>(Clock);
         });
     }

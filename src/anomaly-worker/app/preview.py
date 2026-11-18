@@ -1,0 +1,39 @@
+"""Service Invocation adapter: the API calls POST /analyze/preview through the Dapr sidecars.
+
+Plain request/response: the caller waits for the answer. Nothing is stored or published, so calling it
+twice is harmless. It uses the same scoring as the Pub/Sub adapter; only the transport differs. An
+invalid body gets FastAPI's 422.
+"""
+
+import logging
+
+from fastapi import APIRouter
+
+from app.contracts import AnalysisPreviewRequest, AnalysisPreviewResponse
+from app.inference import Baseline, Features, predict
+
+logger = logging.getLogger("anomaly_worker.preview")
+router = APIRouter()
+
+
+def features_of(request: AnalysisPreviewRequest) -> Features:
+    profile = request.profile
+    return Features(
+        amount=request.amount,
+        transactions_last5_minutes=request.transactions_last5_minutes,
+        transactions_last24_hours=request.transactions_last24_hours,
+        is_new_merchant=request.is_new_merchant,
+        baseline=None if profile is None else Baseline(profile.median_amount, profile.average_daily_transactions),
+    )
+
+
+@router.post("/analyze/preview", response_model=AnalysisPreviewResponse)
+async def analyze_preview(request: AnalysisPreviewRequest) -> AnalysisPreviewResponse:
+    prediction = predict(features_of(request))
+    logger.info("Preview: anomaly=%s score=%s", prediction.is_anomaly, prediction.score)
+    return AnalysisPreviewResponse(
+        is_anomaly=prediction.is_anomaly,
+        score=prediction.score,
+        model_version=prediction.model_version,
+        reasons=list(prediction.reasons),
+    )
