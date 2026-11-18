@@ -8,6 +8,7 @@ using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Transactions;
 using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;

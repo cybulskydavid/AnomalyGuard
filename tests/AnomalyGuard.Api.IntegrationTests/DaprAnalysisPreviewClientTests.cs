@@ -3,9 +3,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
-using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using AnomalyGuard.Api.Infrastructure.ServiceInvocation;
 using Microsoft.Extensions.Options;
 

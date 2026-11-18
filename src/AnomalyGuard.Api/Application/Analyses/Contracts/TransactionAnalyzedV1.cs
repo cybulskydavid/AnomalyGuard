@@ -6,7 +6,7 @@ namespace AnomalyGuard.Api.Application.Analyses.Contracts;
 /// <remarks>
 /// Nothing in it is trusted on its own: <see cref="AnalysisId"/> must match a stored request and the
 /// other ids and versions must agree with it. <see cref="TenantId"/> is informational only.
-/// Read with <see cref="ContractJson.Options"/>, so every property must be present and only
+/// The incoming adapter must require every property to be present. Only
 /// <see cref="BehavioralProfileId"/> may be null (cold start).
 /// </remarks>
 public sealed record TransactionAnalyzedV1(

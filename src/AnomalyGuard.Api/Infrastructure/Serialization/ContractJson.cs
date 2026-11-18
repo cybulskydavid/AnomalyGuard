@@ -1,8 +1,8 @@
 using System.Text.Json;
 
-namespace AnomalyGuard.Api.Application.Analyses.Contracts;
+namespace AnomalyGuard.Api.Infrastructure.Serialization;
 
-/// <summary>JSON settings for the Pub/Sub messages, used for both writing and reading them.</summary>
+/// <summary>JSON settings for inter-service contracts, shared by incoming and outgoing adapters.</summary>
 public static class ContractJson
 {
     /// <summary>

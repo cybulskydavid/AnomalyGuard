@@ -1,17 +1,18 @@
-using AnomalyGuard.Api.Domain.Accounts;
-using AnomalyGuard.Api.Domain.Customers;
-using AnomalyGuard.Api.Domain.Tenants;
-using AnomalyGuard.Api.Infrastructure.Persistence;
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
 using AnomalyGuard.Api.Application.Analyses.Contracts;
+using AnomalyGuard.Api.Domain.Accounts;
+using AnomalyGuard.Api.Domain.Customers;
+using AnomalyGuard.Api.Domain.Tenants;
 using AnomalyGuard.Api.Infrastructure.Messaging;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
+using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Time.Testing;
 using Testcontainers.PostgreSql;
 

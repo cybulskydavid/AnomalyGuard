@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
+using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 using Microsoft.EntityFrameworkCore;
 
 namespace AnomalyGuard.Api.IntegrationTests;
