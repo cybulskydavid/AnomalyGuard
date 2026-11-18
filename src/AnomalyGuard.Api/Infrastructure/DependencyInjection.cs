@@ -7,6 +7,7 @@ using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
 using AnomalyGuard.Api.Infrastructure.ServiceInvocation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using OpenTelemetry.Trace;
 
 namespace AnomalyGuard.Api.Infrastructure;
 
@@ -24,7 +25,9 @@ public static class DependencyInjection
             var connectionString = provider.GetRequiredService<IConfiguration>().GetConnectionString(ConnectionStringName)
                 ?? throw new InvalidOperationException($"Connection string '{ConnectionStringName}' is not configured.");
 
-            options.UseNpgsql(connectionString).UseSnakeCaseNamingConvention();
+            options.UseNpgsql(connectionString, npgsql => npgsql.ConfigureDataSource(dataSource =>
+                    dataSource.ConfigureTracing(tracing => tracing.ConfigureCommandSpanNameProvider(SqlSpanName.For))))
+                .UseSnakeCaseNamingConvention();
         });
 
         services.AddScoped<ITransactionRepository, TransactionRepository>();
@@ -61,6 +64,32 @@ public static class DependencyInjection
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<OutboxPublisher>();
         services.AddHostedService<OutboxDispatcher>();
+
+        return services;
+    }
+
+    /// <summary>
+    /// OpenTelemetry tracing, exported over OTLP when OTEL_EXPORTER_OTLP_ENDPOINT is set. Compose sets it,
+    /// with OTEL_SERVICE_NAME and OTEL_EXPORTER_OTLP_PROTOCOL; the SDK reads all three itself. Without it
+    /// nothing is collected, e.g. in the tests or when the API runs from the IDE without the stack.
+    /// </summary>
+    public static IServiceCollection AddTracing(this IServiceCollection services, IConfiguration configuration)
+    {
+        if (string.IsNullOrWhiteSpace(configuration["OTEL_EXPORTER_OTLP_ENDPOINT"]))
+            return services;
+
+        services.AddOpenTelemetry().WithTracing(tracing => tracing
+            // Incoming requests, including the deliveries from the sidecar, which carry the trace context
+            // the publisher's sidecar put into the CloudEvent. At startup the sidecar also asks for
+            // /dapr/config and /dapr/subscribe, which the app does not have (404): not traced.
+            .AddAspNetCoreInstrumentation(options =>
+                options.Filter = context => !context.Request.Path.StartsWithSegments("/dapr"))
+            // Calls to the sidecar. The traceparent header lets Dapr continue the trace, and tells it that
+            // the trace is sampled: Dapr follows the caller's decision.
+            .AddHttpClientInstrumentation()
+            // The SQL statements, which Npgsql reports itself.
+            .AddSource("Npgsql")
+            .AddOtlpExporter());
 
         return services;
     }

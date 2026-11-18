@@ -1,6 +1,7 @@
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using OpenTelemetry;
 
 namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 
@@ -26,6 +27,10 @@ public sealed class OutboxPublisher(
         var settings = options.Value;
         var now = timeProvider.GetUtcNow();
 
+        // The dispatcher polls every second. A trace of every poll would bury the real ones, so the round
+        // is not traced; only the publishing of a message is (see below).
+        using var untraced = SuppressInstrumentationScope.Begin();
+
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
         // Ordered by the next attempt rather than by age: a message that failed is pushed back, so the
@@ -46,7 +51,8 @@ public sealed class OutboxPublisher(
         {
             try
             {
-                await publisher.PublishAsync(message.Topic, message.Payload, cancellationToken);
+                using (SuppressInstrumentationScope.Begin(false))
+                    await publisher.PublishAsync(message.Topic, message.Payload, cancellationToken);
                 message.MarkPublished(timeProvider.GetUtcNow());
                 published++;
             }

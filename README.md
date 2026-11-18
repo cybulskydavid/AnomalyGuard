@@ -83,9 +83,9 @@ curl -s -X POST http://localhost:5261/analysis/preview \
 
 ## Tracing
 
-Jaeger shows the traces at <http://localhost:16686> (kept in memory only). Both sidecars send their spans there over OTLP (`infrastructure/dapr/config/tracing.yaml`, every trace sampled), and Dapr passes the trace context (`traceparent`) on: in a header for Service Invocation, in the CloudEvent for Pub/Sub.
+Jaeger shows the traces at <http://localhost:16686> (kept in memory only). The sidecars and the apps send their spans there over OTLP: the sidecars as set in `infrastructure/dapr/config/tracing.yaml` (every trace sampled), the apps through OpenTelemetry (`OTEL_*` variables in `compose.yaml`; without them the apps collect nothing). A preview is one trace through both sidecars into the worker. A request and its result are one trace too, from the publish to the stored analysis, with the SQL statements on the way. Registering the transaction is a trace of its own, because the outbox publishes later, from a background loop that does not know the request.
 
-Dapr follows the caller's sampling decision: a call that carries a `traceparent` marked as not sampled is not traced. The API sends such a header from inside an HTTP request even without OpenTelemetry, so the preview leaves no trace, and a transaction shows up as two unconnected traces, request and result, with the sidecar hops only.
+Dapr passes the trace context (`traceparent`) on, in a header for Service Invocation and in the CloudEvent for Pub/Sub, and records the sidecar hops. The apps have to continue it: read it from the incoming request and send it with every call to the sidecar, which their OpenTelemetry instrumentation does. Dapr also follows the caller's sampling decision: before the apps were instrumented, .NET sent a `traceparent` marked as not sampled from inside a request, and the preview was not traced at all.
 
 ## Failure scenarios
 
@@ -133,6 +133,7 @@ $c exec postgres psql -U postgres -d anomaly_guard -c \
 - **API:** `src/AnomalyGuard.Api/appsettings.json`, sections `Dapr`, `Analysis`, `Outbox` and `Preview` (worker app id, time limit). Override with environment variables, e.g. `Dapr__PubSubName`.
 - **Worker:** environment variables in `infrastructure/compose.yaml` (`DAPR_HTTP_ENDPOINT`, `PUBSUB_NAME`, `PUBLISH_TIMEOUT_SECONDS`).
 - **Dapr:** `infrastructure/dapr/components`: the broker (`pubsub.yaml`), subscriptions and retries; `infrastructure/dapr/config/tracing.yaml`: where the sidecars send their spans.
+- **Tracing in the apps:** the standard OpenTelemetry variables in `infrastructure/compose.yaml` (`OTEL_SERVICE_NAME`, `OTEL_EXPORTER_OTLP_ENDPOINT`). Without them, e.g. in the tests or with `dotnet run`, nothing is collected.
 
 Invalid settings stop the app at startup. The pub/sub name `eventbus` must be the same everywhere.
 

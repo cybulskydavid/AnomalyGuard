@@ -40,6 +40,7 @@ builder.Services.AddApplication();
 builder.Services.AddPersistence();
 builder.Services.AddMessaging();
 builder.Services.AddServiceInvocation();
+builder.Services.AddTracing(builder.Configuration);
 
 var app = builder.Build();
 
