@@ -33,16 +33,12 @@ _DECIMAL_STRING = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 def _exact_money(value: object) -> object:
     """Money arrives as a decimal string, e.g. "5400.00", so no reader has to trust a binary float.
 
-    TRANSITION: a JSON number is still accepted, read exactly by app.json_body, because messages written
-    before the contract change (in the API's outbox or in Redis) carry numbers. Once none are left, accept
-    only strings. A float is always rejected: it has already lost digits.
+    A JSON number is rejected too, whatever it would be parsed into: the API writes strings, and the
+    messages it wrote as numbers before the contract change are all gone (no unsent outbox message, no
+    request waiting in Redis; checked when this was tightened).
     """
-    if isinstance(value, str):
-        if not _DECIMAL_STRING.fullmatch(value):
-            raise ValueError('money must be a plain decimal string such as "5400.00"')
-        return value
-    if isinstance(value, bool) or not isinstance(value, (Decimal, int)):
-        raise ValueError("money must be a decimal string, not a binary float or another type")
+    if not isinstance(value, str) or not _DECIMAL_STRING.fullmatch(value):
+        raise ValueError('money must be a plain decimal string such as "5400.00"')
     return value
 
 
