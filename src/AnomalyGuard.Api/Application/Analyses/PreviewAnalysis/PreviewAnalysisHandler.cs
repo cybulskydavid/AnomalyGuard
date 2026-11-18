@@ -45,8 +45,10 @@ public sealed class PreviewAnalysisHandler(IAnalysisPreviewClient client)
             return "transaction counts cannot be negative, and the 5-minute count cannot exceed the 24-hour count.";
 
         if (request.Profile is { } profile
-            && (profile.MedianAmount < 0 || !double.IsFinite(profile.AverageDailyTransactions) || profile.AverageDailyTransactions < 0))
-            return "profile statistics cannot be negative.";
+            && (profile.MedianAmount < 0 || profile.MedianAmount > Transaction.MaxAmount
+                || decimal.Round(profile.MedianAmount, Transaction.AmountDecimalPlaces) != profile.MedianAmount
+                || !double.IsFinite(profile.AverageDailyTransactions) || profile.AverageDailyTransactions < 0))
+            return "profile statistics cannot be negative, and the median follows the rules of an amount.";
 
         return null;
     }

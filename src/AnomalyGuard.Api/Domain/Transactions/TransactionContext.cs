@@ -10,6 +10,11 @@ namespace AnomalyGuard.Api.Domain.Transactions;
 /// Every window is half-open, [occurredAt - window, occurredAt): only transactions of the same account
 /// that occurred strictly earlier count. A transaction with exactly the same OccurredAt is therefore not
 /// part of the history, and neither is one that arrives later with an earlier OccurredAt.
+/// <para>
+/// The only way to create a snapshot is <see cref="Calculate"/>: the setters are private, so no caller
+/// can build or alter one with inconsistent values (negative counts, a 5-minute count above the hourly
+/// one). EF Core sets them when it reads the jsonb column.
+/// </para>
 /// </remarks>
 public sealed record TransactionContext
 {
@@ -28,26 +33,28 @@ public sealed record TransactionContext
         occurredAt - DateTimeOffset.MinValue < HistoryWindow ? DateTimeOffset.MinValue : occurredAt - HistoryWindow;
 
     /// <summary>The <see cref="CurrentSchemaVersion"/> this snapshot was calculated with.</summary>
-    public int SchemaVersion { get; init; }
+    public int SchemaVersion { get; private set; }
 
-    public int TransactionsLast5Minutes { get; init; }
-    public int TransactionsLastHour { get; init; }
-    public int TransactionsLast24Hours { get; init; }
+    public int TransactionsLast5Minutes { get; private set; }
+    public int TransactionsLastHour { get; private set; }
+    public int TransactionsLast24Hours { get; private set; }
 
     /// <summary>
     /// Sum of earlier amounts in the transaction's own currency since 00:00 UTC of its day.
     /// Other currencies are ignored, not converted.
     /// </summary>
-    public decimal AmountSpentTodaySameCurrency { get; init; }
+    public decimal AmountSpentTodaySameCurrency { get; private set; }
 
     /// <summary>Minutes since the previous transaction of the account, however old; null for the first one.</summary>
-    public double? MinutesSinceLastTransaction { get; init; }
+    public double? MinutesSinceLastTransaction { get; private set; }
 
     /// <summary>True when the account has no earlier transaction with the same merchant.</summary>
-    public bool IsNewMerchant { get; init; }
+    public bool IsNewMerchant { get; private set; }
 
     /// <summary>When the snapshot was taken (UTC); not the time of the transaction.</summary>
-    public DateTimeOffset CalculatedAt { get; init; }
+    public DateTimeOffset CalculatedAt { get; private set; }
+
+    private TransactionContext() { } // EF Core and Calculate
 
     /// <summary>Calculates the snapshot for a transaction occurring at <paramref name="occurredAt"/>.</summary>
     /// <param name="occurredAt">Time of the transaction being registered.</param>

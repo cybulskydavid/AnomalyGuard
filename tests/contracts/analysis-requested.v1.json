@@ -26,8 +26,8 @@
   "behavioralProfile": {
     "profileId": "77777777-7777-4777-8777-777777777777",
     "version": 3,
-    "medianAmount": 120.0000,
-    "averageAmount": 150.0000,
+    "medianAmount": 120.00,
+    "averageAmount": 150.00,
     "averageDailyTransactions": 3.2
   },
   "profileWasStale": false,

@@ -43,6 +43,7 @@ def test_preview_stores_and_publishes_nothing(client, publisher):
         pytest.param(lambda r: r.pop("currency"), id="missing currency"),
         pytest.param(lambda r: r.update(transactionsLast5Minutes=-1), id="negative count"),
         pytest.param(lambda r: r["profile"].update(medianAmount=-1), id="negative median"),
+        pytest.param(lambda r: r["profile"].update(medianAmount=1.234), id="median with 3 decimal places"),
     ],
 )
 def test_invalid_preview_request_is_rejected(client, change):

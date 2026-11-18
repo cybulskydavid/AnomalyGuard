@@ -57,7 +57,8 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
         { "currency", "pln" },
         { "currency", null },
         { "transactionsLast5Minutes", -1 },
-        { "transactionsLast5Minutes", 31 } // more than the 24-hour count of 30
+        { "transactionsLast5Minutes", 31 }, // more than the 24-hour count of 30
+        { "profile", JsonNode.Parse("""{"medianAmount": 1.234, "averageDailyTransactions": 3.2}""") }
     };
 
     [Theory]

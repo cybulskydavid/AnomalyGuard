@@ -1,4 +1,6 @@
+using System.Globalization;
 using AnomalyGuard.Api.Domain.Shared;
+using AnomalyGuard.Api.Domain.Transactions;
 
 namespace AnomalyGuard.Api.Domain.Accounts;
 
@@ -22,10 +24,17 @@ public sealed class BehavioralProfile
     /// <summary>True for the version new analyses should use. At most one per account; there may be none.</summary>
     public bool IsCurrent { get; private set; }
 
-    /// <summary>Median transaction amount in the window. Amounts are not converted between currencies.</summary>
+    /// <summary>
+    /// Median transaction amount in the window, with at most two decimal places like the amounts themselves.
+    /// </summary>
+    /// <remarks>
+    /// KNOWN GAP: the statistics carry no currency. The demo assumes every account pays in one currency;
+    /// an account with payments in several currencies would be compared with a mixed baseline. Normalising
+    /// to one currency or keeping statistics per currency is left for later (see the README).
+    /// </remarks>
     public decimal MedianAmount { get; private set; }
 
-    /// <summary>Mean transaction amount in the window.</summary>
+    /// <summary>Mean transaction amount in the window, with at most two decimal places.</summary>
     public decimal AverageAmount { get; private set; }
 
     /// <summary>Mean number of transactions per day in the window.</summary>
@@ -43,6 +52,11 @@ public sealed class BehavioralProfile
     private BehavioralProfile() { } // EF Core
 
     /// <summary>Creates a new current version. The caller must retire the previous current version first.</summary>
+    /// <remarks>
+    /// Amount statistics follow the same rule as transaction amounts: 0 to <see cref="Transaction.MaxAmount"/>,
+    /// at most two decimal places, never rounded here. Whoever calculates them (a mean is rarely exact)
+    /// must round them before creating the profile.
+    /// </remarks>
     /// <exception cref="DomainException">An id is empty, the version or a statistic is out of range, or the window is empty.</exception>
     public static BehavioralProfile Create(
         Guid id,
@@ -58,9 +72,6 @@ public sealed class BehavioralProfile
         if (version < 1)
             throw new DomainException($"{nameof(Version)} must be at least 1.");
 
-        if (medianAmount < 0 || averageAmount < 0)
-            throw new DomainException($"{nameof(MedianAmount)} and {nameof(AverageAmount)} cannot be negative.");
-
         if (!double.IsFinite(averageDailyTransactions) || averageDailyTransactions < 0)
             throw new DomainException($"{nameof(AverageDailyTransactions)} must be a non-negative number.");
 
@@ -73,14 +84,21 @@ public sealed class BehavioralProfile
             AccountId = Guard.NotEmpty(accountId, nameof(AccountId)),
             Version = version,
             IsCurrent = true,
-            MedianAmount = medianAmount,
-            AverageAmount = averageAmount,
+            MedianAmount = AmountStatistic(medianAmount, nameof(MedianAmount)),
+            AverageAmount = AmountStatistic(averageAmount, nameof(AverageAmount)),
             AverageDailyTransactions = averageDailyTransactions,
             WindowFrom = windowFrom.ToUniversalTime(),
             WindowTo = windowTo.ToUniversalTime(),
             CalculatedAt = Guard.NotDefault(calculatedAt, nameof(CalculatedAt)).ToUniversalTime()
         };
     }
+
+    private static decimal AmountStatistic(decimal value, string name) =>
+        value < 0 || value > Transaction.MaxAmount || decimal.Round(value, Transaction.AmountDecimalPlaces) != value
+            ? throw new DomainException(
+                $"{name} must be between 0 and {Transaction.MaxAmount.ToString(CultureInfo.InvariantCulture)} " +
+                $"with at most {Transaction.AmountDecimalPlaces} decimal places.")
+            : value;
 
     /// <summary>
     /// Marks this version as superseded. Analyses that already used it keep pointing at it;

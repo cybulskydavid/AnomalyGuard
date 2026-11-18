@@ -138,7 +138,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - **Delivered at least once.** Messages can arrive twice. The API stores the first result and acknowledges the rest, so each transaction has at most one analysis. Messages that can never be processed are rejected (`DROP`) instead of retried: unreadable ones, results that do not match their request, and requests with values the API never sends (e.g. a negative amount or an unknown context version).
 - **Retries and dead letters.** A failed delivery is retried every 5 s, up to 10 times or 60 s in total, whichever comes first (`resiliency.yaml`). After that, or when rejected, the message goes to `<topic>.deadletter`. Dapr does none of this by default: without the policy, a failed delivery was simply lost.
 - **Preview.** Request/response through Dapr Service Invocation: the caller waits, and a failure is the caller's problem right away. Nothing is stored or queued, so a preview the worker could not answer is simply gone (unlike a transaction's request, which waits in the outbox or in Redis). The API sets its own time limit (3 s, then 504): with the worker down, the sidecar alone retried for 20-30 s before failing.
-- **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`.
+- **Amounts** have at most two decimal places and are never rounded; `1.234` returns `400`. The profile's median and average follow the same rule and range.
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 
 ## Known limitations
@@ -147,7 +147,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - The tenant comes from a plain header, and the result endpoint has no authentication. Not secure; demo only.
 - Retries stop after about a minute. Nothing reprocesses dead letters.
 - A transaction arriving late does not update contexts already stored.
-- Amounts in different currencies are not converted.
+- **One currency per account is assumed.** Profile statistics have no currency, so an account paying in several currencies would be compared with a mixed baseline. Amounts are not converted; normalising them (e.g. to USD) or keeping statistics per currency is left for later.
 
 ## Tests
 

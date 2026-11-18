@@ -62,6 +62,8 @@ def test_failed_publish_asks_dapr_to_retry(client, publisher, request_message):
         pytest.param(lambda m: m["transactionContext"].update(minutesSinceLastTransaction=-1), id="negative time since last"),
         pytest.param(lambda m: m["behavioralProfile"].update(medianAmount=-120), id="negative profile median"),
         pytest.param(lambda m: m["behavioralProfile"].update(version=0), id="profile version 0"),
+        pytest.param(lambda m: m["behavioralProfile"].update(medianAmount=120.001), id="median with 3 decimal places"),
+        pytest.param(lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency=1.234), id="daily sum with 3 decimal places"),
     ],
 )
 def test_message_that_can_never_be_processed_is_dropped(client, publisher, request_message, change):
