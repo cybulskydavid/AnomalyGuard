@@ -73,6 +73,8 @@ public static class DependencyInjection
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<OutboxPublisher>();
         services.AddHostedService<OutboxDispatcher>();
+        services.AddScoped<OutboxCleaner>();
+        services.AddHostedService<OutboxCleanup>();
 
         return services;
     }

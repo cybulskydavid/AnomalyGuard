@@ -100,6 +100,13 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         return await scope.ServiceProvider.GetRequiredService<OutboxPublisher>().PublishPendingAsync(batchSize, cancellationToken);
     }
 
+    /// <summary>Runs the outbox cleanup once, as the background service would.</summary>
+    public async Task<int> CleanUpOutboxAsync()
+    {
+        await using var scope = Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(CancellationToken.None);
+    }
+
     /// <summary>A fresh tenant + customer + account, so tests do not share history.</summary>
     public async Task<(Guid TenantId, Guid AccountId)> CreateTenantWithAccountAsync(bool closed = false)
     {
