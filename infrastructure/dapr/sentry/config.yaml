@@ -1,0 +1,11 @@
+# Configuration of Dapr's Sentry, the certificate authority of the sidecars (compose.yaml). Each sidecar
+# gets a certificate for its app id from it and uses it for mTLS with the other sidecars.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: sentry
+spec:
+  mtls:
+    enabled: true
+    workloadCertTTL: "24h"     # the sidecars renew their certificates by themselves
+    allowedClockSkew: "15m"

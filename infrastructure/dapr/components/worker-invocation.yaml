@@ -19,6 +19,12 @@ spec:
         policy: constant
         duration: 200ms
         maxRetries: 1
+        # Only what may pass on a second try: a 5xx from the worker, a timeout (4) or no connection (14).
+        # A refusal by the access control (gRPC 7, PermissionDenied) never will; retrying it only hid the 403
+        # behind the circuit breaker's error.
+        matching:
+          httpStatusCodes: "500-599"
+          gRPCStatusCodes: "4,14"
     circuitBreakers:
       # After 3 failures in a row the sidecar fails calls at once for 10 s instead of waiting for a worker
       # that is down, then lets one call through to test whether it is back.

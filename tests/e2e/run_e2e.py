@@ -32,6 +32,9 @@ TENANT = "33333333-3333-4333-8333-333333333333"   # demo tenant A, seeded at sta
 ACCOUNT = "55555555-5555-4555-8555-555555555555"  # its account, which has a behavioral profile
 
 
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
 def compose(*args: str) -> str:
     result = subprocess.run([*COMPOSE, *args], capture_output=True, text=True)
     if result.returncode != 0:
@@ -250,6 +253,52 @@ def scenario_dead_letters_are_recorded() -> None:
             f"SELECT topic FROM dead_letters WHERE event_id = '{event_id}'") == topic, 30)
 
 
+def invoke_worker_from(container: str, method: str) -> int:
+    """Status of a Service Invocation of the worker through the sidecar in <container>'s network namespace.
+
+    The caller runs in the worker's own image, which has Python; nothing else needs to be pulled.
+    """
+    image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", compose("ps", "-q", "anomaly-worker").strip()],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    code = (
+        "import urllib.request, urllib.error\n"
+        f"r = urllib.request.Request('http://localhost:3500/v1.0/invoke/anomaly-worker/method/{method}', data=b'{{}}', "
+        "method='POST', headers={'Content-Type': 'application/json'})\n"
+        "try: print(urllib.request.urlopen(r, timeout=20).status)\n"
+        "except urllib.error.HTTPError as e: print(e.code)\n"
+        "except Exception: print(0)"  # the sidecar is not up yet
+    )
+    result = subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", image, "python", "-c", code],
+                            capture_output=True, text=True, check=True)
+    return int(result.stdout.strip())
+
+
+def scenario_only_the_api_may_invoke_the_worker() -> None:
+    """mTLS and access control (dapr/config/config.yaml): the worker answers the API, and only for the preview.
+
+    A sidecar with a valid certificate but another app id is refused, and so is the API's sidecar for any
+    other method of the worker. Without the access control both calls would reach the worker.
+    """
+    api = compose("ps", "-q", "anomaly-api").strip()
+    status = invoke_worker_from(api, "events/analysis-requested")
+    assert status == 403, f"the API's sidecar invoked the worker's event endpoint ({status}); only the preview is allowed"
+
+    intruder = f"e2e-intruder-{uuid.uuid4().hex[:8]}"
+    subprocess.run([
+        "docker", "run", "-d", "--name", intruder, "--network", "anomaly-guard-e2e_default",
+        "-e", f"DAPR_TRUST_ANCHORS={(ROOT / 'infrastructure/dapr/certs/ca.crt').read_text()}",
+        "daprio/daprd:1.19.1", "./daprd", "--app-id", "intruder", "--dapr-http-port", "3500",
+        "--enable-mtls", "--sentry-address", "sentry:50001",
+    ], capture_output=True, check=True)
+    try:
+        # The sidecar first fetches its certificate from Sentry; until then the call fails differently.
+        status = wait_until("the intruder's sidecar to be refused by the worker's",
+                            lambda: (code := invoke_worker_from(intruder, "analyze/preview")) in (403, 200) and code, 60)
+        assert status == 403, f"a sidecar with another app id invoked the worker ({status})"
+    finally:
+        subprocess.run(["docker", "rm", "-f", intruder], capture_output=True)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -365,6 +414,7 @@ def main() -> int:
         scenario_forged_result_is_rejected,
         scenario_topic_scopes,
         scenario_dead_letters_are_recorded,
+        scenario_only_the_api_may_invoke_the_worker,
         scenario_worker_offline,
         scenario_worker_hangs,
         scenario_request_survives_a_redis_crash,
@@ -375,6 +425,8 @@ def main() -> int:
     failed = False
     try:
         print("Starting the stack (project anomaly-guard-e2e, API on port 5262)...", flush=True)
+        # The certificate authority of the sidecars (mTLS); does nothing when it already exists.
+        subprocess.run([sys.executable, str(ROOT / "scripts" / "dapr_certs.py")], check=True, capture_output=True)
         compose("up", "-d", "--build")
         wait_until("the API", lambda: request("GET", f"/transactions/{uuid.uuid4()}")[0] == 404, 180)
 
