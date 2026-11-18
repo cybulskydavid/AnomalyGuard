@@ -56,6 +56,8 @@ app.UseHttpsRedirection();
 
 app.MapTransactionEndpoints();
 app.MapAnalysisPreviewEndpoints();
+// Probed by the sidecar (app health check): while it fails, Dapr stops delivering messages to the API.
+app.MapHealthChecks("/healthz");
 app.MapEventSubscribers();
 
 app.Run();

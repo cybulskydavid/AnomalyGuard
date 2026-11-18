@@ -5,8 +5,14 @@
 #                   docker compose -f infrastructure/compose.yaml up -d postgres
 name: anomaly-guard
 
+# Shared secret: each sidecar sends it to its app in the dapr-api-token header, and the apps admit only
+# calls that carry it. A demo value; in production it would come from a secret store.
+x-app-api-token: &app-api-token demo-app-api-token-not-for-production
+
 x-daprd: &daprd
   image: daprio/daprd:1.19.1
+  environment:
+    APP_API_TOKEN: *app-api-token
   volumes:
     - ./dapr/components:/components:ro
     - ./dapr/config:/config:ro
@@ -28,6 +34,8 @@ services:
       # Inside the compose network the database is reached by service name on its container port.
       # GSS encryption is off because the runtime image has no Kerberos library and Npgsql would log an error probing for it.
       ConnectionStrings__AnomalyGuard: Host=postgres;Port=5432;Database=anomaly_guard;Username=postgres;Password=postgres;GSS Encryption Mode=Disable
+      # The token the sidecar sends; the event endpoint rejects calls without it.
+      Dapr__AppApiToken: *app-api-token
       # OpenTelemetry (standard variables, read by the SDK): traces go to Jaeger like the sidecars' spans.
       OTEL_SERVICE_NAME: anomaly-api
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
@@ -41,9 +49,16 @@ services:
 
   # The sidecar joins the app's network namespace: the app reaches it on localhost:3500 (--dapr-http-port,
   # Dapr:HttpEndpoint / DAPR_HTTP_ENDPOINT in the apps) and it reaches the app on localhost:<app-port>.
+  # App health check (API only): every 3 s the sidecar probes /healthz, which checks the database; after 2
+  # failures in a row it stops delivering messages to the API until a probe succeeds again. The probe waits
+  # 2.5 s: the database check takes at most about 2 s (DatabaseHealthCheck), plus a margin for the HTTP
+  # answer. Dapr's default of 500 ms would count a database answering in 700 ms as an outage. Measured: the
+  # first message after the API recovers is then delayed by the processingTimeout (60 s, pubsub.yaml), the
+  # ones after it are not. The worker has no such check: nothing it depends on can be down without it, and
+  # the same delay would follow every pause of the worker.
   anomaly-api-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml"]
+    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-probe-timeout", "2500", "--app-health-threshold", "2"]
     network_mode: "service:anomaly-api"
 
   anomaly-worker:
@@ -54,6 +69,7 @@ services:
       DAPR_HTTP_ENDPOINT: http://localhost:3500
       PUBSUB_NAME: eventbus  # metadata.name in dapr/components/pubsub.yaml
       PUBLISH_TIMEOUT_SECONDS: "5"
+      APP_API_TOKEN: *app-api-token  # the token the sidecar sends; calls without it are rejected
       OTEL_SERVICE_NAME: anomaly-worker
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
 

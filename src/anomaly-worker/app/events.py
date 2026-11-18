@@ -8,16 +8,18 @@ message: SUCCESS removes it, RETRY redelivers it later, DROP discards it (to the
 import logging
 from uuid import uuid4
 
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
 
 from app.contracts import ANALYSIS_REQUESTED_TOPIC, AnalysisRequestedV1, ResultData, TransactionAnalyzedV1
 from app.inference import FEATURE_SCHEMA_VERSION, MODEL_VERSION, Baseline, Features, predict
 from app.json_body import ExactJsonRoute
+from app.sidecar_auth import require_sidecar
 from app.publisher import PublishError
 
 logger = logging.getLogger("anomaly_worker.events")
-router = APIRouter(route_class=ExactJsonRoute)  # numbers read exactly, see app.json_body
+# Numbers read exactly (app.json_body); only the sidecar may call (app.sidecar_auth).
+router = APIRouter(route_class=ExactJsonRoute, dependencies=[Depends(require_sidecar)])
 
 SUCCESS = {"status": "SUCCESS"}
 RETRY = {"status": "RETRY"}

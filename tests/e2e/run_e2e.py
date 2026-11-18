@@ -71,9 +71,13 @@ def timed_request(
     try:
         with urllib.request.urlopen(req, timeout=30) as response:
             content = response.read()
-            return response.status, json.loads(content) if content else None, time.monotonic() - started
+            status = response.status
     except urllib.error.HTTPError as error:
         return error.code, None, time.monotonic() - started
+    try:
+        return status, json.loads(content) if content else None, time.monotonic() - started
+    except json.JSONDecodeError:  # e.g. /healthz answers plain text
+        return status, None, time.monotonic() - started
 
 
 def sql(query: str) -> str:
@@ -188,6 +192,49 @@ def scenario_one_trace_end_to_end() -> None:
                lambda: expected <= spans_of_trace(trace_id), 60)
 
 
+def scenario_forged_result_is_rejected() -> None:
+    """The API's event endpoint is reachable on its port, but only calls carrying the sidecar's token count."""
+    forged = {"data": json.loads((CONTRACTS / "transaction-analyzed.v1.json").read_text())}
+    status, _ = request("POST", "/events/transaction-analyzed", forged)
+    assert status == 401, f"a result posted without the sidecar's token got {status}"
+    status, _ = request("POST", "/events/transaction-analyzed", forged, {"dapr-api-token": "a guess"})
+    assert status == 401, f"a result posted with a wrong token got {status}"
+
+
+def publish_from_worker_sidecar(topic: str) -> int:
+    """Status of a publish through the worker's own sidecar, which only the worker can reach."""
+    code = (
+        "import urllib.request, urllib.error\n"
+        f"r = urllib.request.Request('http://localhost:3500/v1.0/publish/eventbus/{topic}', data=b'{{}}', "
+        "method='POST', headers={'Content-Type': 'application/json'})\n"
+        "try: print(urllib.request.urlopen(r).status)\n"
+        "except urllib.error.HTTPError as e: print(e.code)"
+    )
+    return int(compose("exec", "-T", "anomaly-worker", "python", "-c", code).strip())
+
+
+def scenario_topic_scopes() -> None:
+    """Each app may publish only its own topic, and a rejected message still reaches the dead-letter topic.
+
+    The second part guards the scopes themselves: the subscriber's sidecar publishes to the dead-letter
+    topic, so leaving that topic out of its scope makes the rejected message circle instead.
+    """
+    status = publish_from_worker_sidecar("transaction.analysis-requested.v1")
+    assert status == 403, f"the worker's sidecar published an analysis request ({status}); only the API may"
+
+    dead_letters = "transaction.analysis-requested.v1.deadletter"
+    before = int(redis("XLEN", dead_letters)[0])
+    probe = f"e2e-unreadable-{uuid.uuid4()}"
+    redis("XADD", "transaction.analysis-requested.v1", "*", "data", json.dumps({
+        "specversion": "1.0", "id": probe, "type": "com.dapr.event.sent", "source": "e2e",
+        "topic": "transaction.analysis-requested.v1", "pubsubname": "eventbus",
+        "datacontenttype": "application/json", "data": {"unreadable": True},
+    }))
+    wait_until("the rejected request in the dead-letter topic",
+               lambda: int(redis("XLEN", dead_letters)[0]) > before
+               and any(probe in line for line in redis("XRANGE", dead_letters, "-", "+")), 30)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -213,6 +260,49 @@ def scenario_worker_offline() -> None:
     wait_until("the preview to work again", lambda: preview()[0] == 200, 60)
 
 
+def scenario_worker_hangs() -> None:
+    """The API's sidecar ends calls to a hung worker itself (worker-invocation.yaml), then stops trying.
+
+    Without that policy Dapr waits for a hung worker indefinitely, and only the API's own 3 s limit ends
+    the call with 504. A Resiliency that Dapr silently skips (e.g. a second one in the same file) shows
+    up here as that 504.
+    """
+    compose("pause", "anomaly-worker")
+    try:
+        status, _, seconds = preview()
+        assert status == 503 and seconds < 2.8, (
+            f"preview of a hung worker answered {status} after {seconds:.1f} s; the sidecar's policy should end it at about 2.2 s")
+        for _ in range(3):  # three failures in a row open the circuit breaker
+            preview()
+        status, _, seconds = preview()
+        assert status == 503 and seconds < 0.5, (
+            f"with the circuit breaker open the preview answered {status} after {seconds:.1f} s instead of at once")
+    finally:
+        compose("unpause", "anomaly-worker")
+    wait_until("the preview after the circuit breaker closes again", lambda: preview()[0] == 200, 30)
+
+
+def scenario_unhealthy_api_gets_no_deliveries() -> None:
+    """With the database down the API reports itself unhealthy, and its sidecar stops delivering to it.
+
+    Measured by hand, since it takes over a minute: a result arriving while the database is down then
+    waits in Redis and is stored once the database is back; without the health check it went to the
+    dead-letter topic after the minute of retries. The first message after the API recovers is delayed
+    by the processingTimeout (60 s), which is why this scenario runs last.
+    """
+    since = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    compose("stop", "postgres")
+    try:
+        wait_until("the API to report itself unhealthy", lambda: request("GET", "/healthz")[0] == 503, 30)
+        wait_until("the API's sidecar to stop delivering", lambda:
+                   "App entered un-healthy status" in compose("logs", "--since", since, "anomaly-api-dapr"), 30)
+    finally:
+        compose("start", "postgres")
+    wait_until("the API to be healthy again", lambda: request("GET", "/healthz")[0] == 200, 60)
+    wait_until("the API's sidecar to deliver again", lambda:
+               "App entered healthy status" in compose("logs", "--since", since, "anomaly-api-dapr"), 30)
+
+
 def scenario_duplicate_result() -> None:
     transaction_id = register_transaction()
     analysis = wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
@@ -233,8 +323,13 @@ def main() -> int:
         scenario_preview_answers_and_stores_nothing,
         scenario_analysis_arrives,
         scenario_one_trace_end_to_end,
+        scenario_forged_result_is_rejected,
+        scenario_topic_scopes,
         scenario_worker_offline,
+        scenario_worker_hangs,
         scenario_duplicate_result,
+        # Last: the first message after the API recovers arrives only after the 60 s processingTimeout.
+        scenario_unhealthy_api_gets_no_deliveries,
     ]
     failed = False
     try:

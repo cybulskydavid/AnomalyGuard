@@ -21,6 +21,16 @@ spec:
       value: "60s"
     - name: redeliverInterval
       value: "5s"
+    # Topic scopes: which app may publish and which may subscribe to which topic ("app=topic,topic;...").
+    # Without them any app could publish any topic through its sidecar, e.g. the API a forged analysis
+    # result. The sidecar refuses a publish outside its scope (403); access to Redis itself is not limited.
+    # A subscriber's sidecar publishes the messages its app rejects to the dead-letter topic itself, so
+    # that topic must be in the subscriber's publishing scope too. Without it the message is not moved
+    # there but redelivered, again and again (measured).
+    - name: publishingScopes
+      value: "anomaly-api=transaction.analysis-requested.v1,transaction.analyzed.v1.deadletter;anomaly-worker=transaction.analyzed.v1,transaction.analysis-requested.v1.deadletter"
+    - name: subscriptionScopes
+      value: "anomaly-api=transaction.analyzed.v1;anomaly-worker=transaction.analysis-requested.v1"
 scopes:
   - anomaly-api
   - anomaly-worker

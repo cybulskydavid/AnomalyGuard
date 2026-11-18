@@ -7,14 +7,16 @@ invalid body gets FastAPI's 422.
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 
 from app.contracts import AnalysisPreviewRequest, AnalysisPreviewResponse
 from app.inference import Baseline, Features, predict
 from app.json_body import ExactJsonRoute
+from app.sidecar_auth import require_sidecar
 
 logger = logging.getLogger("anomaly_worker.preview")
-router = APIRouter(route_class=ExactJsonRoute)  # numbers read exactly, see app.json_body
+# Numbers read exactly (app.json_body); only the sidecar may call (app.sidecar_auth).
+router = APIRouter(route_class=ExactJsonRoute, dependencies=[Depends(require_sidecar)])
 
 
 def features_of(request: AnalysisPreviewRequest) -> Features:

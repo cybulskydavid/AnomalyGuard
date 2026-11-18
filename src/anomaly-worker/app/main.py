@@ -22,12 +22,14 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 def create_app(
     publisher: Publisher | None = None,
     clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+    settings: Settings | None = None,
 ) -> FastAPI:
-    """Builds the app; tests pass a fake publisher and a fixed clock."""
+    """Builds the app; tests pass a fake publisher, a fixed clock and, if they need them, settings."""
+    settings = settings or Settings.from_env()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        owned = DaprPublisher(Settings.from_env()) if publisher is None else None
+        owned = DaprPublisher(settings) if publisher is None else None
         app.state.publisher = publisher or owned
         yield
         if owned is not None:
@@ -35,6 +37,7 @@ def create_app(
 
     app = FastAPI(title="anomaly-worker", lifespan=lifespan)
     app.state.clock = clock
+    app.state.settings = settings
     app.include_router(events.router)
     app.include_router(preview.router)
     configure_tracing(app)

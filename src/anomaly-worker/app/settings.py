@@ -15,6 +15,9 @@ class Settings:
     # Name of the Dapr pub/sub component (metadata.name in infrastructure/dapr/components/pubsub.yaml).
     pubsub_name: str = "eventbus"
     publish_timeout_seconds: float = 5.0
+    # The token the sidecar sends in the dapr-api-token header (its APP_API_TOKEN). None: nothing is checked,
+    # e.g. in the tests.
+    app_api_token: str | None = None
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -26,6 +29,7 @@ class Settings:
             publish_timeout_seconds=float(
                 os.environ.get("PUBLISH_TIMEOUT_SECONDS", defaults.publish_timeout_seconds)
             ),
+            app_api_token=os.environ.get("APP_API_TOKEN") or None,
         )
         settings.validate()
         return settings
