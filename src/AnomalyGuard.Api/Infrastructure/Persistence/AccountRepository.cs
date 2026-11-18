@@ -13,19 +13,24 @@ public sealed class AccountRepository(AnomalyGuardDbContext dbContext) : IAccoun
         if (dbContext.Database.CurrentTransaction is null)
             throw new InvalidOperationException("An account can only be locked inside a transaction.");
 
-        // Row lock held until the transaction ends. NO KEY UPDATE is the lock an UPDATE of the status
-        // would take: it serialises writers of this account without blocking inserts of rows that merely
-        // reference it. The account is read only after the lock is granted, so its status is current.
-        await dbContext.Database.ExecuteSqlAsync(
-            $"SELECT 1 FROM accounts WHERE id = {accountId} FOR NO KEY UPDATE", cancellationToken);
-
-        var query =
-            from account in dbContext.Accounts.AsNoTracking()
-            join customer in dbContext.Customers on account.CustomerId equals customer.Id
-            join tenant in dbContext.Tenants on customer.TenantId equals tenant.Id
-            where account.Id == accountId && tenant.Id == tenantId && tenant.Status == TenantStatus.Active
-            select account;
-
-        return await query.FirstOrDefaultAsync(cancellationToken);
+        // Apply ownership and tenant status before locking: rejected callers must neither lock the
+        // account nor wait for its current writer. OF a limits row locking to the account, so unrelated
+        // accounts of the same customer or tenant can still be processed concurrently.
+        // NO KEY UPDATE serialises account writers without blocking inserts referencing the account.
+        // Return the locked row in the same query. AsNoTracking prevents a previously loaded entity
+        // from hiding the status committed by the writer we waited for.
+        return await dbContext.Accounts
+            .FromSql($"""
+                SELECT a.*
+                FROM accounts AS a
+                JOIN customers AS c ON c.id = a.customer_id
+                JOIN tenants AS t ON t.id = c.tenant_id
+                WHERE a.id = {accountId}
+                  AND t.id = {tenantId}
+                  AND t.status = {TenantStatus.Active.ToString()}
+                FOR NO KEY UPDATE OF a
+                """)
+            .AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken);
     }
 }
