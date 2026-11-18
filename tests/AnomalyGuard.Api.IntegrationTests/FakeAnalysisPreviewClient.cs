@@ -8,6 +8,9 @@ public sealed class FakeAnalysisPreviewClient : IAnalysisPreviewClient
 {
     public static readonly PreviewAnalysisResponse Anomaly = new(true, 2.0, "rules-v0", ["amount", "merchant"]);
 
+    /// <summary>The answer returned when <see cref="Failure"/> is not set.</summary>
+    public PreviewAnalysisResponse Answer { get; set; } = Anomaly;
+
     /// <summary>Thrown instead of answering when set, e.g. to simulate a worker that is down.</summary>
     public Exception? Failure { get; set; }
 
@@ -16,6 +19,6 @@ public sealed class FakeAnalysisPreviewClient : IAnalysisPreviewClient
     public Task<PreviewAnalysisResponse> PreviewAsync(PreviewAnalysisRequest request, CancellationToken cancellationToken)
     {
         LastRequest = request;
-        return Failure is null ? Task.FromResult(Anomaly) : Task.FromException<PreviewAnalysisResponse>(Failure);
+        return Failure is null ? Task.FromResult(Answer) : Task.FromException<PreviewAnalysisResponse>(Failure);
     }
 }

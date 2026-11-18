@@ -70,8 +70,8 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .HasColumnName("account_id");
 
                     b.Property<decimal>("AverageAmount")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
                         .HasColumnName("average_amount");
 
                     b.Property<double>("AverageDailyTransactions")
@@ -87,8 +87,8 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .HasColumnName("is_current");
 
                     b.Property<decimal>("MedianAmount")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)")
+                        .HasPrecision(18, 2)
+                        .HasColumnType("numeric(18,2)")
                         .HasColumnName("median_amount");
 
                     b.Property<int>("Version")
@@ -115,7 +115,10 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_behavioral_profiles_account_id_version");
 
-                    b.ToTable("behavioral_profiles", (string)null);
+                    b.ToTable("behavioral_profiles", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_behavioral_profiles_amount_statistics_range", "median_amount >= 0 AND median_amount <= 9999999999999999.99 AND average_amount >= 0 AND average_amount <= 9999999999999999.99");
+                        });
                 });
 
             modelBuilder.Entity("AnomalyGuard.Api.Domain.Customers.Customer", b =>

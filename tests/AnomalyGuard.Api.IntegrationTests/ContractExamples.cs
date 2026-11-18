@@ -18,7 +18,7 @@ public static class ContractExamples
         new AnalysisRequestedV1.ContextData(
             1, 4, 12, 30, 1750.00m, 2.5, true, new DateTimeOffset(2026, 11, 15, 10, 0, 1, TimeSpan.Zero)),
         new AnalysisRequestedV1.ProfileData(
-            Guid.Parse("77777777-7777-4777-8777-777777777777"), 3, 120.0000m, 150.0000m, 3.2),
+            Guid.Parse("77777777-7777-4777-8777-777777777777"), 3, 120.00m, 150.00m, 3.2),
         ProfileWasStale: false,
         FeatureSchemaVersion: 1,
         RequestedModelVersion: "rules-v0");

@@ -7,7 +7,7 @@ namespace AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 /// <summary>
 /// Scores features without registering anything: no Transaction, no Analysis, no message. The worker is
 /// called synchronously, so unlike the Pub/Sub path a worker that is down is an error for the caller
-/// right away, not a request that waits in the broker.
+/// right away, not a request that waits in the broker. The worker's answer is checked before it is passed on.
 /// </summary>
 public sealed class PreviewAnalysisHandler(IAnalysisPreviewClient client)
 {
@@ -16,9 +16,10 @@ public sealed class PreviewAnalysisHandler(IAnalysisPreviewClient client)
         if (Validate(request) is { } reason)
             return new PreviewAnalysisResult.Invalid(reason);
 
+        PreviewAnalysisResponse response;
         try
         {
-            return new PreviewAnalysisResult.Scored(await client.PreviewAsync(request, cancellationToken));
+            response = await client.PreviewAsync(request, cancellationToken);
         }
         catch (AnalysisWorkerUnavailableException ex) when (ex.TimedOut)
         {
@@ -28,6 +29,27 @@ public sealed class PreviewAnalysisHandler(IAnalysisPreviewClient client)
         {
             return new PreviewAnalysisResult.WorkerUnavailable(ex.Message);
         }
+
+        // The adapter only checks the shape of the JSON. An answer it reads without error can still be
+        // unusable, e.g. "score": 1e999 reads as +Infinity, which cannot even be written back as JSON.
+        return CheckAnswer(response) is { } problem
+            ? new PreviewAnalysisResult.WorkerUnavailable($"The worker's answer cannot be used: {problem}")
+            : new PreviewAnalysisResult.Scored(response);
+    }
+
+    /// <summary>The same score rule a stored <see cref="Analysis"/> has; null when the answer can be used.</summary>
+    private static string? CheckAnswer(PreviewAnalysisResponse response)
+    {
+        if (!double.IsFinite(response.Score))
+            return "score is not a finite number.";
+
+        if (string.IsNullOrWhiteSpace(response.ModelVersion))
+            return "modelVersion is empty.";
+
+        if (response.Reasons is null || response.Reasons.Any(string.IsNullOrWhiteSpace))
+            return "reasons are missing or contain an empty entry.";
+
+        return null;
     }
 
     /// <summary>The same limits a registered transaction and its context have; null when the request is valid.</summary>
@@ -45,8 +67,10 @@ public sealed class PreviewAnalysisHandler(IAnalysisPreviewClient client)
             return "transaction counts cannot be negative, and the 5-minute count cannot exceed the 24-hour count.";
 
         if (request.Profile is { } profile
-            && (profile.MedianAmount < 0 || !double.IsFinite(profile.AverageDailyTransactions) || profile.AverageDailyTransactions < 0))
-            return "profile statistics cannot be negative.";
+            && (profile.MedianAmount < 0 || profile.MedianAmount > Transaction.MaxAmount
+                || decimal.Round(profile.MedianAmount, Transaction.AmountDecimalPlaces) != profile.MedianAmount
+                || !double.IsFinite(profile.AverageDailyTransactions) || profile.AverageDailyTransactions < 0))
+            return "profile statistics cannot be negative, and the median follows the rules of an amount.";
 
         return null;
     }

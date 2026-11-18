@@ -1,8 +1,8 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
-using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using Microsoft.Extensions.Options;
 
 namespace AnomalyGuard.Api.Infrastructure.ServiceInvocation;

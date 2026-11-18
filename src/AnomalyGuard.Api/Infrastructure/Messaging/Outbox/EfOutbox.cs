@@ -1,7 +1,7 @@
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Abstractions.Messaging;
-using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Infrastructure.Persistence;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 
 namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 

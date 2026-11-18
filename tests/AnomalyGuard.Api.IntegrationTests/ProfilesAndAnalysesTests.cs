@@ -201,6 +201,37 @@ public sealed class ProfilesAndAnalysesTests(AnomalyGuardApiFactory factory) : I
             Guid.NewGuid(), Guid.NewGuid(), version, median, average, daily, Now.AddDays(-30), Now, Now));
     }
 
+    public static TheoryData<decimal, decimal> StatisticsThatAreNotAmounts => new()
+    {
+        { 1.234m, 10m },                          // three decimal places: never rounded silently
+        { 10m, 1.234m },
+        { Transaction.MaxAmount + 0.01m, 10m },   // more than any transaction can be
+        { 10m, Transaction.MaxAmount + 0.01m }
+    };
+
+    [Theory]
+    [MemberData(nameof(StatisticsThatAreNotAmounts))]
+    public void Profile_statistics_follow_the_rules_of_an_amount(decimal median, decimal average)
+    {
+        Assert.Throws<DomainException>(() => BehavioralProfile.Create(
+            Guid.NewGuid(), Guid.NewGuid(), 1, median, average, 1.0, Now.AddDays(-30), Now, Now));
+    }
+
+    [Fact]
+    public async Task Profile_with_the_largest_accepted_statistics_is_stored()
+    {
+        // The domain accepts up to Transaction.MaxAmount, so the column must hold it (numeric(18,4) did not).
+        var (_, accountId) = await factory.CreateTenantWithAccountAsync();
+        var profile = BehavioralProfile.Create(
+            Guid.NewGuid(), accountId, 1, Transaction.MaxAmount, Transaction.MaxAmount, 1.0, Now.AddDays(-30), Now, Now);
+
+        await SaveAsync(profile);
+
+        var stored = await factory.WithDbContextAsync(db => db.BehavioralProfiles.AsNoTracking().SingleAsync(p => p.Id == profile.Id));
+        Assert.Equal(Transaction.MaxAmount, stored.MedianAmount);
+        Assert.Equal(Transaction.MaxAmount, stored.AverageAmount);
+    }
+
     [Fact]
     public void Profile_with_empty_window_is_rejected()
     {

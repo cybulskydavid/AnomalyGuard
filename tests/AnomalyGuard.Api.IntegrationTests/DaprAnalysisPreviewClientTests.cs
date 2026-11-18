@@ -3,9 +3,8 @@ using System.Net;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
-using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using AnomalyGuard.Api.Infrastructure.ServiceInvocation;
 using Microsoft.Extensions.Options;
 
@@ -96,6 +95,21 @@ public sealed class DaprAnalysisPreviewClientTests
             ClientFor(sidecar).PreviewAsync(ContractRequest(), CancellationToken.None));
 
         Assert.False(exception.TimedOut);
+    }
+
+    [Fact]
+    public async Task Score_too_large_for_a_double_is_not_passed_on_as_a_success()
+    {
+        // Valid JSON that the adapter reads without error, as +Infinity, which cannot be written back as JSON.
+        var contract = File.ReadAllText("contracts/analysis-preview.response.json");
+        var body = contract.Replace("\"score\": 4.0", "\"score\": 1e999");
+        Assert.NotEqual(contract, body);
+        var handler = new PreviewAnalysisHandler(ClientFor(Answering(HttpStatusCode.OK, body)));
+
+        var result = await handler.HandleAsync(ContractRequest(), CancellationToken.None);
+
+        var unavailable = Assert.IsType<PreviewAnalysisResult.WorkerUnavailable>(result);
+        Assert.Contains("score", unavailable.Reason);
     }
 
     [Fact]

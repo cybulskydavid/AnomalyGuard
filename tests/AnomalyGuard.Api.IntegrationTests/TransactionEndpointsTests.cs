@@ -390,6 +390,25 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Equal(1, await CountTransactionsAsync(accountId));
     }
 
+    [Theory]
+    [InlineData("9999999999999999.990000000000001")]    // 31 digits: the default reader rounds it to ...99.99
+    [InlineData("9999999999999999990000000000001e-15")] // the same value in exponent notation
+    [InlineData("1.000000000000000000000000000001")]    // would be stored as 1.00
+    [InlineData("\"9999999999999999.990000000000001\"")] // a number in a string is read the same way
+    [InlineData("1e400")]                                // beyond any decimal
+    [InlineData("1e9999999999999999999")]                // an exponent beyond a long
+    [InlineData("0e-400")]                               // zero, so exact, but still not a valid amount
+    public async Task Amount_with_more_digits_than_a_decimal_holds_is_rejected_instead_of_rounded(string amountJson)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        using var request = RequestWithRawAmount(accountId, amountJson);
+
+        var response = await factory.CreateClientFor(tenantId).PostAsync("/transactions", request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
     [Fact]
     public async Task Too_long_identifier_is_rejected_instead_of_failing_in_the_database()
     {

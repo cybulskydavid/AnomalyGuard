@@ -1,6 +1,7 @@
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Analyses.CompleteAnalysis;
 using AnomalyGuard.Api.Application.Analyses.Contracts;
+using AnomalyGuard.Api.Infrastructure.Serialization;
 using Microsoft.AspNetCore.Http.HttpResults;
 
 namespace AnomalyGuard.Api.Presentation.Events;

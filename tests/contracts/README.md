@@ -10,6 +10,9 @@ tests read these files, so a field renamed on one side fails the build on that s
 
 Dapr wraps each Pub/Sub message in a CloudEvents 1.0 envelope; these files are the `data` part.
 
+Money amounts are decimal strings (`"5400.00"`), never JSON numbers, so a reader that parses numbers as
+binary floats cannot round them. Other numbers (counts, scores, averages) stay JSON numbers.
+
 - `analysis-preview.request.json` / `analysis-preview.response.json`: synchronous `POST /analyze/preview`
   through Dapr Service Invocation, not an event. The request carries the same features as
   `analysis-requested.v1.json`, so the worker test can check that both transports score the same.

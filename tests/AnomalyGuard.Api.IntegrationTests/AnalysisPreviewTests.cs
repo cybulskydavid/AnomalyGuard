@@ -1,8 +1,9 @@
 using System.Net;
 using System.Net.Http.Json;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
+using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 using Microsoft.EntityFrameworkCore;
 
 namespace AnomalyGuard.Api.IntegrationTests;
@@ -50,14 +51,32 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
         Assert.Equal(before, await CountRowsAsync());
     }
 
+    [Fact]
+    public async Task Amounts_may_also_be_sent_as_json_numbers()
+    {
+        // The contract writes money as strings; a client of the public endpoint may still send numbers.
+        var request = ContractRequest();
+        request["amount"] = 5400.10m;
+        request["profile"]!["medianAmount"] = 120.00m;
+
+        var response = await PreviewAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.Equal(5400.10m, factory.PreviewClient.LastRequest?.Amount);
+        Assert.Equal(120.00m, factory.PreviewClient.LastRequest?.Profile?.MedianAmount);
+    }
+
     public static TheoryData<string, JsonNode?> InvalidFeatures => new()
     {
         { "amount", -1 },
         { "amount", 1.234 },
+        { "amount", "9999999999999999.990000000000001" },              // would be rounded to a valid amount
+        { "amount", JsonNode.Parse("9999999999999999.990000000000001") }, // the same as a JSON number
         { "currency", "pln" },
         { "currency", null },
         { "transactionsLast5Minutes", -1 },
-        { "transactionsLast5Minutes", 31 } // more than the 24-hour count of 30
+        { "transactionsLast5Minutes", 31 }, // more than the 24-hour count of 30
+        { "profile", JsonNode.Parse("""{"medianAmount": 1.234, "averageDailyTransactions": 3.2}""") }
     };
 
     [Theory]
@@ -72,6 +91,103 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Same(callsBefore, factory.PreviewClient.LastRequest);
+    }
+
+    [Theory]
+    [InlineData("amount")]
+    [InlineData("currency")]
+    [InlineData("transactionsLast5Minutes")]
+    [InlineData("transactionsLast24Hours")]
+    [InlineData("isNewMerchant")]
+    [InlineData("profile.medianAmount")]
+    [InlineData("profile.averageDailyTransactions")]
+    public async Task Missing_features_are_rejected_instead_of_becoming_zero_or_false(string path)
+    {
+        var request = ContractRequest();
+        var names = path.Split('.');
+        var owner = names.Length == 1 ? request : request[names[0]]!.AsObject();
+        Assert.True(owner.Remove(names[^1]), $"The contract example has no {path}.");
+        var callsBefore = factory.PreviewClient.LastRequest;
+
+        var response = await PreviewAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        Assert.Same(callsBefore, factory.PreviewClient.LastRequest);
+        var detail = await ProblemDetailAsync(response);
+        Assert.Contains($"'{names[^1]}'", detail);
+        Assert.DoesNotContain(nameof(AnomalyGuard), detail); // no internal .NET type names
+    }
+
+    [Fact]
+    public async Task Value_of_the_wrong_type_is_reported_by_its_json_path()
+    {
+        var request = ContractRequest();
+        request["profile"]!["medianAmount"] = "a lot";
+
+        var response = await PreviewAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var detail = await ProblemDetailAsync(response);
+        Assert.Contains("$.profile.medianAmount", detail);
+        Assert.DoesNotContain(nameof(AnomalyGuard), detail);
+    }
+
+    private static async Task<string> ProblemDetailAsync(HttpResponseMessage response) =>
+        (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString()!;
+
+    [Fact]
+    public async Task Request_without_a_profile_is_scored_as_a_cold_start()
+    {
+        var request = ContractRequest();
+        request.Remove("profile");
+        var callsBefore = factory.PreviewClient.LastRequest;
+
+        var response = await PreviewAsync(request);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        Assert.NotSame(callsBefore, factory.PreviewClient.LastRequest);
+        Assert.Null(factory.PreviewClient.LastRequest!.Profile);
+    }
+
+    [Theory]
+    [InlineData("null", "application/json", HttpStatusCode.BadRequest)]
+    [InlineData("", "application/json", HttpStatusCode.BadRequest)]
+    [InlineData("amount=5400", "text/plain", HttpStatusCode.UnsupportedMediaType)]
+    public async Task Body_that_is_not_a_json_object_is_rejected(string body, string mediaType, HttpStatusCode expected)
+    {
+        var callsBefore = factory.PreviewClient.LastRequest;
+
+        var response = await factory.CreateClient().PostAsync(Route, new StringContent(body, Encoding.UTF8, mediaType));
+
+        Assert.Equal(expected, response.StatusCode);
+        Assert.Same(callsBefore, factory.PreviewClient.LastRequest);
+    }
+
+    public static TheoryData<PreviewAnalysisResponse> UnusableAnswers => new()
+    {
+        FakeAnalysisPreviewClient.Anomaly with { Score = double.PositiveInfinity },
+        FakeAnalysisPreviewClient.Anomaly with { Score = double.NaN },
+        FakeAnalysisPreviewClient.Anomaly with { ModelVersion = " " },
+        FakeAnalysisPreviewClient.Anomaly with { Reasons = ["amount", ""] }
+    };
+
+    [Theory]
+    [MemberData(nameof(UnusableAnswers))]
+    public async Task Answer_that_cannot_be_used_gives_503_instead_of_a_success(PreviewAnalysisResponse answer)
+    {
+        factory.PreviewClient.Answer = answer;
+        try
+        {
+            var response = await PreviewAsync(ContractRequest());
+
+            Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
+            Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        }
+        finally
+        {
+            factory.PreviewClient.Answer = FakeAnalysisPreviewClient.Anomaly;
+        }
     }
 
     [Fact]
