@@ -81,6 +81,20 @@ curl -s -X POST http://localhost:5261/analysis/preview \
   -d @tests/contracts/analysis-preview.request.json
 ```
 
+## Demo
+
+`python3 scripts/demo.py` walks through the demo against the running stack, one step per Enter:
+
+1. what each sidecar knows (`/v1.0/metadata`);
+2. a transaction and its analysis;
+3. the preview;
+4. the same outage seen by both;
+5. a hung worker;
+6. a duplicate result;
+7. the security checks.
+
+Each step prints its link in Jaeger. `--auto` runs without pauses, and step names run single steps (`python3 scripts/demo.py outage hung`). Pull `curlimages/curl:8.10.1` beforehand: the API's sidecar is reached through it, because the API image has no HTTP client.
+
 ## Tracing
 
 Jaeger shows the traces at <http://localhost:16686> (kept in memory only). The sidecars and the apps send their spans there over OTLP: the sidecars as set in `infrastructure/dapr/config/tracing.yaml` (every trace sampled), the apps through OpenTelemetry (`OTEL_*` variables in `compose.yaml`; without them the apps collect nothing). A registered transaction is one trace: the request with its SQL statements, the publish from the outbox, both sidecars, the worker and the stored analysis. A preview is one trace through both sidecars into the worker.
