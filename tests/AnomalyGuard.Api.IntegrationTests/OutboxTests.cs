@@ -63,8 +63,9 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         ActivitySource.AddActivityListener(listener);
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         var traceId = ActivityTraceId.CreateRandom();
+        var callerSpanId = ActivitySpanId.CreateRandom();
         var client = factory.CreateClientFor(tenantId);
-        client.DefaultRequestHeaders.Add("traceparent", $"00-{traceId}-{ActivitySpanId.CreateRandom()}-01");
+        client.DefaultRequestHeaders.Add("traceparent", $"00-{traceId}-{callerSpanId}-01");
 
         var response = await client.PostAsJsonAsync("/transactions", new
         {
@@ -76,7 +77,9 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
             occurredAt = AnomalyGuardApiFactory.Start
         });
         var transactionId = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("transactionId").GetGuid();
-        Assert.Contains(traceId.ToHexString(), (await OutboxRowAsync(transactionId)).TraceParent);
+        var stored = ActivityContext.Parse((await OutboxRowAsync(transactionId)).TraceParent!, null);
+        Assert.Equal(traceId, stored.TraceId);
+        Assert.NotEqual(callerSpanId, stored.SpanId); // the registering request's own span, not its caller's
 
         // The dispatcher runs outside the request; the trace has to come from the row.
         Activity? publishing = null;
@@ -85,6 +88,7 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
 
         Assert.NotNull(publishing);
         Assert.Equal(traceId, publishing.TraceId);
+        Assert.Equal(stored.SpanId, publishing.ParentSpanId); // a child of the registering request, not just linked
         Assert.Equal(ActivityKind.Producer, publishing.Kind);
         Assert.Equal($"publish {AnalysisRequestedV1.Topic}", publishing.DisplayName);
     }
