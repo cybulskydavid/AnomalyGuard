@@ -9,6 +9,9 @@ public sealed class OutboxMessage
     public const int MaxTopicLength = 200;
     public const int MaxErrorLength = 1000;
 
+    /// <summary>Length of a W3C traceparent, version 00: "00-{trace id}-{span id}-{flags}".</summary>
+    public const int MaxTraceParentLength = 55;
+
     public Guid Id { get; private set; }
 
     public string Topic { get; private set; } = null!;
@@ -33,15 +36,23 @@ public sealed class OutboxMessage
 
     public string? LastError { get; private set; }
 
+    /// <summary>
+    /// W3C traceparent of the trace the message was written in (the registering request), or null when
+    /// nothing was traced. The dispatcher publishes the message as part of that trace, so it continues
+    /// across the database, where Dapr cannot carry it.
+    /// </summary>
+    public string? TraceParent { get; private set; }
+
     private OutboxMessage() { } // EF Core
 
-    public static OutboxMessage Create(string topic, string payload, DateTimeOffset createdAt) => new()
+    public static OutboxMessage Create(string topic, string payload, DateTimeOffset createdAt, string? traceParent = null) => new()
     {
         Id = Guid.CreateVersion7(createdAt),
         Topic = topic,
         Payload = payload,
         CreatedAt = createdAt.ToUniversalTime(),
-        NextAttemptAt = createdAt.ToUniversalTime()
+        NextAttemptAt = createdAt.ToUniversalTime(),
+        TraceParent = traceParent is { Length: <= MaxTraceParentLength } ? traceParent : null
     };
 
     public void MarkPublished(DateTimeOffset publishedAt) => PublishedAt = publishedAt.ToUniversalTime();

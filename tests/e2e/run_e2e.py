@@ -1,4 +1,4 @@
-"""End-to-end test of the real stack: both apps, their Dapr sidecars, PostgreSQL and Redis.
+"""End-to-end test of the real stack: both apps, their Dapr sidecars, PostgreSQL, Redis and Jaeger.
 
 Unlike the .NET and Python test suites, nothing is faked here: messages go through the sidecars and
 Redis Streams, and the preview through Dapr Service Invocation. Run from the repository root (needs Docker; Python standard library only):
@@ -26,6 +26,7 @@ COMPOSE = [
     "-f", "infrastructure/compose.yaml", "-f", "infrastructure/compose.e2e.yaml",
 ]
 API = "http://127.0.0.1:5262"
+JAEGER = "http://127.0.0.1:16687"
 CONTRACTS = pathlib.Path(__file__).resolve().parents[1] / "contracts"
 TENANT = "33333333-3333-4333-8333-333333333333"   # demo tenant A, seeded at startup
 ACCOUNT = "55555555-5555-4555-8555-555555555555"  # its account, which has a behavioral profile
@@ -53,16 +54,18 @@ def wait_until(description: str, condition, timeout_seconds: float):
         time.sleep(0.5)
 
 
-def request(method: str, path: str, body: dict | None = None) -> tuple[int, dict | None]:
-    status, body, _ = timed_request(method, path, body)
+def request(method: str, path: str, body: dict | None = None, headers: dict | None = None) -> tuple[int, dict | None]:
+    status, body, _ = timed_request(method, path, body, headers)
     return status, body
 
 
-def timed_request(method: str, path: str, body: dict | None = None) -> tuple[int, dict | None, float]:
+def timed_request(
+    method: str, path: str, body: dict | None = None, headers: dict | None = None
+) -> tuple[int, dict | None, float]:
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         API + path, data=data, method=method,
-        headers={"X-Tenant-Id": TENANT, "Content-Type": "application/json"},
+        headers={"X-Tenant-Id": TENANT, "Content-Type": "application/json", **(headers or {})},
     )
     started = time.monotonic()
     try:
@@ -81,7 +84,7 @@ def redis(*args: str) -> list[str]:
     return compose("exec", "-T", "redis", "redis-cli", "--raw", *args).splitlines()
 
 
-def register_transaction(amount: str = "5400.00") -> str:
+def register_transaction(amount: str = "5400.00", headers: dict | None = None) -> str:
     status, body = request("POST", "/transactions", {
         "accountId": ACCOUNT,
         "externalTransactionId": f"e2e-{uuid.uuid4()}",
@@ -89,7 +92,7 @@ def register_transaction(amount: str = "5400.00") -> str:
         "currency": "PLN",
         "merchantId": f"merchant-{uuid.uuid4()}",
         "occurredAt": datetime.now(UTC).isoformat(),
-    })
+    }, headers)
     assert status == 201, f"POST /transactions returned {status}"
     return body["transactionId"]
 
@@ -143,6 +146,48 @@ def scenario_analysis_arrives() -> None:
     assert count_analyses(transaction_id) == 1
 
 
+def spans_of_trace(trace_id: str) -> set[tuple[str, str]]:
+    """(service, span name) of every span Jaeger has for the trace so far; empty while it has none."""
+    try:
+        with urllib.request.urlopen(f"{JAEGER}/api/v3/traces/{trace_id}", timeout=10) as response:
+            body = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 404:
+            return set()
+        raise
+    spans = set()
+    for resource_spans in body["result"]["resourceSpans"]:
+        service = next(a["value"]["stringValue"] for a in resource_spans["resource"]["attributes"]
+                       if a["key"] == "service.name")
+        spans |= {(service, span["name"]) for scope in resource_spans["scopeSpans"] for span in scope["spans"]}
+    return spans
+
+
+def scenario_one_trace_end_to_end() -> None:
+    """Registration, outbox, both sidecars, the worker and the stored result in one trace.
+
+    Dapr carries the trace from sidecar to sidecar; the apps continue it, and the outbox carries it across
+    the database, from the request to the background publish. Any missing link splits the trace.
+    """
+    trace_id = uuid.uuid4().hex
+    transaction_id = register_transaction(headers={"traceparent": f"00-{trace_id}-{uuid.uuid4().hex[:16]}-01"})
+    wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
+
+    expected = {
+        ("anomaly-api", "POST /transactions/"),
+        ("anomaly-api", "INSERT outbox_messages, transactions, analysis_requests"),
+        ("anomaly-api", "publish transaction.analysis-requested.v1"),       # the outbox, outside the request
+        ("anomaly-worker", "pubsub/transaction.analysis-requested.v1"),     # the worker's sidecar
+        ("anomaly-worker", "POST /events/analysis-requested"),
+        ("anomaly-api", "pubsub/transaction.analyzed.v1"),                  # the API's sidecar
+        ("anomaly-api", "POST /events/transaction-analyzed"),
+        ("anomaly-api", "INSERT analyses"),
+    }
+    # The apps export their spans in batches, every few seconds.
+    wait_until("one trace from the registration to the stored analysis",
+               lambda: expected <= spans_of_trace(trace_id), 60)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -187,6 +232,7 @@ def main() -> int:
     scenarios = [
         scenario_preview_answers_and_stores_nothing,
         scenario_analysis_arrives,
+        scenario_one_trace_end_to_end,
         scenario_worker_offline,
         scenario_duplicate_result,
     ]

@@ -1,4 +1,5 @@
-# Local development stack: the API and the worker, each with its Dapr sidecar, plus PostgreSQL and Redis.
+# Local development stack: the API and the worker, each with its Dapr sidecar, plus PostgreSQL, Redis
+# and Jaeger (traces, http://localhost:16686).
 #   Everything:     docker compose -f infrastructure/compose.yaml up -d --build
 #   Database only (API run with `dotnet run`, no messaging):
 #                   docker compose -f infrastructure/compose.yaml up -d postgres
@@ -8,9 +9,12 @@ x-daprd: &daprd
   image: daprio/daprd:1.19.1
   volumes:
     - ./dapr/components:/components:ro
+    - ./dapr/config:/config:ro
   depends_on:
     redis:
       condition: service_healthy
+    jaeger:
+      condition: service_started
 
 services:
   anomaly-api:
@@ -24,6 +28,10 @@ services:
       # Inside the compose network the database is reached by service name on its container port.
       # GSS encryption is off because the runtime image has no Kerberos library and Npgsql would log an error probing for it.
       ConnectionStrings__AnomalyGuard: Host=postgres;Port=5432;Database=anomaly_guard;Username=postgres;Password=postgres;GSS Encryption Mode=Disable
+      # OpenTelemetry (standard variables, read by the SDK): traces go to Jaeger like the sidecars' spans.
+      OTEL_SERVICE_NAME: anomaly-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
     ports:
       # Same host port as the `http` launch profile, so the .http file works for both ways of running.
       - "127.0.0.1:5261:8080"
@@ -35,7 +43,7 @@ services:
   # Dapr:HttpEndpoint / DAPR_HTTP_ENDPOINT in the apps) and it reaches the app on localhost:<app-port>.
   anomaly-api-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components"]
+    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml"]
     network_mode: "service:anomaly-api"
 
   anomaly-worker:
@@ -46,10 +54,12 @@ services:
       DAPR_HTTP_ENDPOINT: http://localhost:3500
       PUBSUB_NAME: eventbus  # metadata.name in dapr/components/pubsub.yaml
       PUBLISH_TIMEOUT_SECONDS: "5"
+      OTEL_SERVICE_NAME: anomaly-worker
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
 
   anomaly-worker-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components"]
+    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml"]
     network_mode: "service:anomaly-worker"
 
   postgres:
@@ -77,6 +87,13 @@ services:
       interval: 2s
       timeout: 3s
       retries: 30
+
+  # Trace backend (in memory: traces are gone after a restart). Receives OTLP on 4318 from the sidecars
+  # (dapr/config/tracing.yaml) and from the apps (OTEL_* variables above); UI on http://localhost:16686.
+  jaeger:
+    image: jaegertracing/jaeger:2.22.0
+    ports:
+      - "127.0.0.1:16686:16686"
 
 volumes:
   postgres-data:

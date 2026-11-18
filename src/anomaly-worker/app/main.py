@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from app import events, preview
 from app.publisher import DaprPublisher, Publisher
 from app.settings import Settings
+from app.tracing import configure_tracing
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 
@@ -36,6 +37,7 @@ def create_app(
     app.state.clock = clock
     app.include_router(events.router)
     app.include_router(preview.router)
+    configure_tracing(app)
 
     @app.get("/healthz")
     async def health() -> dict:

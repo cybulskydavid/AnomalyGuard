@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using OpenTelemetry;
 
 namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 
@@ -15,6 +17,11 @@ public sealed class OutboxPublisher(
     TimeProvider timeProvider,
     ILogger<OutboxPublisher> logger)
 {
+    /// <summary>Source of the publish spans; registered with the tracing in AddTracing.</summary>
+    public const string ActivitySourceName = "AnomalyGuard.Outbox";
+
+    private static readonly ActivitySource Source = new(ActivitySourceName);
+
     /// <remarks>
     /// The batch is locked with FOR UPDATE SKIP LOCKED for the rest of the round, so several API instances
     /// can run dispatchers without publishing the same message at the same time. Publishing and marking
@@ -25,6 +32,10 @@ public sealed class OutboxPublisher(
     {
         var settings = options.Value;
         var now = timeProvider.GetUtcNow();
+
+        // The dispatcher polls every second. A trace of every poll would bury the real ones, so the round
+        // is not traced; only the publishing of a message is (PublishTracedAsync).
+        using var untraced = SuppressInstrumentationScope.Begin();
 
         await using var transaction = await dbContext.Database.BeginTransactionAsync(cancellationToken);
 
@@ -46,7 +57,7 @@ public sealed class OutboxPublisher(
         {
             try
             {
-                await publisher.PublishAsync(message.Topic, message.Payload, cancellationToken);
+                await PublishTracedAsync(message, cancellationToken);
                 message.MarkPublished(timeProvider.GetUtcNow());
                 published++;
             }
@@ -75,5 +86,32 @@ public sealed class OutboxPublisher(
         await transaction.CommitAsync(CancellationToken.None);
 
         return new OutboxRound(published, failed);
+    }
+
+    /// <summary>
+    /// Publishes in a span of the trace the message was written in (<see cref="OutboxMessage.TraceParent"/>).
+    /// The dispatcher runs later and outside any request, so without this the trace would end at the
+    /// registration, and the analysis would start a trace of its own.
+    /// </summary>
+    private async Task PublishTracedAsync(OutboxMessage message, CancellationToken cancellationToken)
+    {
+        using var traced = SuppressInstrumentationScope.Begin(false);
+
+        var parent = ActivityContext.TryParse(message.TraceParent, null, isRemote: true, out var context) ? context : default;
+        using var activity = Source.StartActivity($"publish {message.Topic}", ActivityKind.Producer, parent);
+        activity?.SetTag("messaging.system", "dapr");
+        activity?.SetTag("messaging.destination.name", message.Topic);
+        activity?.SetTag("messaging.message.id", message.Id.ToString());
+        activity?.SetTag("outbox.failed_attempts", message.FailedAttempts);
+
+        try
+        {
+            await publisher.PublishAsync(message.Topic, message.Payload, cancellationToken);
+        }
+        catch (PublishException ex)
+        {
+            activity?.SetStatus(ActivityStatusCode.Error, ex.InnerException?.Message ?? ex.Message);
+            throw;
+        }
     }
 }

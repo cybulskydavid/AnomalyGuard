@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
@@ -46,6 +48,49 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
             factory.Clock.Advance(TimeSpan.FromMinutes(1));
             await factory.PublishOutboxAsync();
         }
+    }
+
+    [Fact]
+    public async Task Publishing_continues_the_trace_of_the_request_that_wrote_the_message()
+    {
+        await DrainAsync();
+        // Stands in for the OpenTelemetry SDK of the running app: with a listener, activities are created.
+        using var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name is "Microsoft.AspNetCore" or OutboxPublisher.ActivitySourceName,
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded
+        };
+        ActivitySource.AddActivityListener(listener);
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var traceId = ActivityTraceId.CreateRandom();
+        var callerSpanId = ActivitySpanId.CreateRandom();
+        var client = factory.CreateClientFor(tenantId);
+        client.DefaultRequestHeaders.Add("traceparent", $"00-{traceId}-{callerSpanId}-01");
+
+        var response = await client.PostAsJsonAsync("/transactions", new
+        {
+            accountId,
+            externalTransactionId = Guid.NewGuid().ToString(),
+            amount = 10m,
+            currency = "PLN",
+            merchantId = "merchant-1",
+            occurredAt = AnomalyGuardApiFactory.Start
+        });
+        var transactionId = (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("transactionId").GetGuid();
+        var stored = ActivityContext.Parse((await OutboxRowAsync(transactionId)).TraceParent!, null);
+        Assert.Equal(traceId, stored.TraceId);
+        Assert.NotEqual(callerSpanId, stored.SpanId); // the registering request's own span, not its caller's
+
+        // The dispatcher runs outside the request; the trace has to come from the row.
+        Activity? publishing = null;
+        factory.Publisher.AfterPublish = _ => publishing = Activity.Current;
+        await factory.PublishOutboxAsync();
+
+        Assert.NotNull(publishing);
+        Assert.Equal(traceId, publishing.TraceId);
+        Assert.Equal(stored.SpanId, publishing.ParentSpanId); // a child of the registering request, not just linked
+        Assert.Equal(ActivityKind.Producer, publishing.Kind);
+        Assert.Equal($"publish {AnalysisRequestedV1.Topic}", publishing.DisplayName);
     }
 
     [Fact]

@@ -8,3 +8,8 @@ services:
 
   postgres:
     ports: !reset []
+
+  # A different host port, so it does not collide with a running demo stack; the test reads its traces here.
+  jaeger:
+    ports: !override
+      - "127.0.0.1:16687:16686"
