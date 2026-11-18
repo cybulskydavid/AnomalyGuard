@@ -197,6 +197,40 @@ def scenario_forged_result_is_rejected() -> None:
     assert status == 401, f"a result posted with a wrong token got {status}"
 
 
+def publish_from_worker_sidecar(topic: str) -> int:
+    """Status of a publish through the worker's own sidecar, which only the worker can reach."""
+    code = (
+        "import urllib.request, urllib.error\n"
+        f"r = urllib.request.Request('http://localhost:3500/v1.0/publish/eventbus/{topic}', data=b'{{}}', "
+        "method='POST', headers={'Content-Type': 'application/json'})\n"
+        "try: print(urllib.request.urlopen(r).status)\n"
+        "except urllib.error.HTTPError as e: print(e.code)"
+    )
+    return int(compose("exec", "-T", "anomaly-worker", "python", "-c", code).strip())
+
+
+def scenario_topic_scopes() -> None:
+    """Each app may publish only its own topic, and a rejected message still reaches the dead-letter topic.
+
+    The second part guards the scopes themselves: the subscriber's sidecar publishes to the dead-letter
+    topic, so leaving that topic out of its scope makes the rejected message circle instead.
+    """
+    status = publish_from_worker_sidecar("transaction.analysis-requested.v1")
+    assert status == 403, f"the worker's sidecar published an analysis request ({status}); only the API may"
+
+    dead_letters = "transaction.analysis-requested.v1.deadletter"
+    before = int(redis("XLEN", dead_letters)[0])
+    probe = f"e2e-unreadable-{uuid.uuid4()}"
+    redis("XADD", "transaction.analysis-requested.v1", "*", "data", json.dumps({
+        "specversion": "1.0", "id": probe, "type": "com.dapr.event.sent", "source": "e2e",
+        "topic": "transaction.analysis-requested.v1", "pubsubname": "eventbus",
+        "datacontenttype": "application/json", "data": {"unreadable": True},
+    }))
+    wait_until("the rejected request in the dead-letter topic",
+               lambda: int(redis("XLEN", dead_letters)[0]) > before
+               and any(probe in line for line in redis("XRANGE", dead_letters, "-", "+")), 30)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -243,6 +277,7 @@ def main() -> int:
         scenario_analysis_arrives,
         scenario_one_trace_end_to_end,
         scenario_forged_result_is_rejected,
+        scenario_topic_scopes,
         scenario_worker_offline,
         scenario_duplicate_result,
     ]
