@@ -99,9 +99,10 @@ services:
       retries: 30
 
   # Broker behind the Dapr "eventbus" component; the apps never talk to it directly.
-  # Append-only file, written to disk every second, on a volume: a message the broker accepted survives a
-  # crash of Redis (at most the last second is lost) and a new container. Without it, kill -9 rolled Redis
-  # back to its last snapshot, and a request the outbox had already marked as published was gone (measured).
+  # Append-only file on a volume: a message the broker accepted survives a killed Redis process and a new
+  # container (measured). Without it, kill -9 rolled Redis back to its last snapshot, and a request the outbox
+  # had already marked as published was gone. The file is flushed to disk every second (everysec), so a crash
+  # of the host can still lose about the last second; "always" would close that at a cost in throughput.
   # Durability is the broker's configuration; Dapr only hands the message over.
   redis:
     image: redis:7-alpine
