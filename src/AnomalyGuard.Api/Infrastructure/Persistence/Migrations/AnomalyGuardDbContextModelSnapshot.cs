@@ -387,26 +387,36 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
 
                     b.Property<string>("EventId")
                         .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)")
+                        .HasColumnType("text")
                         .HasColumnName("event_id");
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("key")
+                        .IsFixedLength();
 
                     b.Property<DateTimeOffset>("ReceivedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("received_at");
 
+                    b.Property<string>("Source")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("source");
+
                     b.Property<string>("Topic")
                         .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)")
+                        .HasColumnType("text")
                         .HasColumnName("topic");
 
                     b.HasKey("Id")
                         .HasName("pk_dead_letters");
 
-                    b.HasIndex("Topic", "EventId")
+                    b.HasIndex("Key")
                         .IsUnique()
-                        .HasDatabaseName("ix_dead_letters_topic_event_id");
+                        .HasDatabaseName("ix_dead_letters_key");
 
                     b.ToTable("dead_letters", (string)null);
                 });

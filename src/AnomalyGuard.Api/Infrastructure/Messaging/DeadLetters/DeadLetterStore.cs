@@ -13,8 +13,8 @@ public sealed class DeadLetterStore(AnomalyGuardDbContext dbContext, TimeProvide
     /// <returns>The dead letter, and whether it was new (false: a copy of one already recorded).</returns>
     public async Task<(DeadLetter Letter, bool IsNew)> RecordAsync(string body, CancellationToken cancellationToken)
     {
-        var (topic, eventId) = Identify(body);
-        var letter = DeadLetter.Create(topic, eventId, body, timeProvider.GetUtcNow());
+        var (topic, source, eventId) = Identify(body);
+        var letter = DeadLetter.Create(topic, source, eventId, body, timeProvider.GetUtcNow());
         dbContext.DeadLetters.Add(letter);
         try
         {
@@ -23,12 +23,17 @@ public sealed class DeadLetterStore(AnomalyGuardDbContext dbContext, TimeProvide
         }
         catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
         {
+            // Not stored; detached, or the next save on this context would try to insert it again.
+            dbContext.Entry(letter).State = EntityState.Detached;
             return (letter, false);
         }
     }
 
-    /// <summary>Topic and id from the CloudEvent; one that cannot be read is identified by a hash of its body.</summary>
-    private static (string Topic, string EventId) Identify(string body)
+    /// <summary>
+    /// Topic, source and id from the CloudEvent, each empty when missing (the key then comes from the body,
+    /// see <see cref="DeadLetter.Key"/>). One that cannot be read is shown with a hash of its body as its id.
+    /// </summary>
+    private static (string Topic, string Source, string EventId) Identify(string body)
     {
         try
         {
@@ -37,13 +42,15 @@ public sealed class DeadLetterStore(AnomalyGuardDbContext dbContext, TimeProvide
             if (root.ValueKind == JsonValueKind.Object
                 && root.TryGetProperty("topic", out var topic) && topic.ValueKind == JsonValueKind.String
                 && root.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
-                return (topic.GetString()!, id.GetString()!);
+                return (topic.GetString()!,
+                    root.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.String ? source.GetString()! : "",
+                    id.GetString()!);
         }
         catch (JsonException)
         {
             // Not even JSON; recorded as it is.
         }
 
-        return ("(unreadable)", "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))));
+        return ("(unreadable)", "", "sha256:" + Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(body))));
     }
 }
