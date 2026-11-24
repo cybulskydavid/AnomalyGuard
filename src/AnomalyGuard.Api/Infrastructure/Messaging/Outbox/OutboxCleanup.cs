@@ -13,6 +13,8 @@ public sealed class OutboxCleanup(
 
     protected override TimeSpan Interval => options.Value.CleanupInterval;
 
+    protected override TimeSpan RetryDelay => options.Value.RetryDelay;
+
     protected override Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
         services.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(options.Value.CleanupBatchSize, cancellationToken);
 }

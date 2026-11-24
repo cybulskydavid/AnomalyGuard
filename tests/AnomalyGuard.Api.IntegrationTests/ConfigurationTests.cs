@@ -44,6 +44,7 @@ public sealed class ConfigurationTests(AnomalyGuardApiFactory factory) : IClassF
     [InlineData("Outbox:CleanupBatchSize", "0")]
     [InlineData("DeadLetters:RetainFor", "00:00:00")]
     [InlineData("DeadLetters:CleanupInterval", "00:00:00")]
+    [InlineData("DeadLetters:RetryDelay", "00:00:00")]
     [InlineData("DeadLetters:CleanupBatchSize", "0")]
     [InlineData("Preview:WorkerAppId", "")]
     [InlineData("Preview:Timeout", "00:00:00")]

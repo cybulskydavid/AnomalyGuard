@@ -19,6 +19,13 @@ public sealed class DeadLetterOptions
     public TimeSpan CleanupInterval { get; init; }
 
     /// <summary>
+    /// How long the cleanup waits before trying a failed run again; the wait doubles after every further
+    /// failure, up to <see cref="CleanupInterval"/>.
+    /// </summary>
+    [Range(typeof(TimeSpan), "00:00:00.1", "00:10:00")]
+    public TimeSpan RetryDelay { get; init; }
+
+    /// <summary>
     /// Dead letters the cleanup deletes per statement: a backlog goes in several short statements rather
     /// than in one that grows with it.
     /// </summary>

@@ -19,7 +19,7 @@ public sealed class OutboxOptions
 
     /// <summary>
     /// Pause of the dispatcher after a failed publish, so a missing sidecar is not hammered; also how long
-    /// a failed message waits before its first retry.
+    /// a failed message waits before its first retry, and the cleanup before it tries a failed run again.
     /// </summary>
     [Range(typeof(TimeSpan), "00:00:00.1", "00:10:00")]
     public TimeSpan RetryDelay { get; init; }
