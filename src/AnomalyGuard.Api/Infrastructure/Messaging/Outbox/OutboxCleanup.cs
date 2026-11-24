@@ -7,36 +7,12 @@ public sealed class OutboxCleanup(
     IServiceScopeFactory scopeFactory,
     IOptions<OutboxOptions> options,
     TimeProvider timeProvider,
-    ILogger<OutboxCleanup> logger) : BackgroundService
+    ILogger<OutboxCleanup> logger) : PeriodicCleanup(scopeFactory, timeProvider, logger)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var settings = options.Value;
-        if (!settings.DispatcherEnabled)
-            return;
+    protected override bool Enabled => options.Value.DispatcherEnabled;
 
-        using var timer = new PeriodicTimer(settings.CleanupInterval, timeProvider);
-        try
-        {
-            do
-            {
-                try
-                {
-                    await using var scope = scopeFactory.CreateAsyncScope();
-                    await scope.ServiceProvider.GetRequiredService<OutboxCleaner>()
-                        .DeleteExpiredAsync(settings.CleanupBatchSize, stoppingToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
-                {
-                    // E.g. the database is unreachable; the messages are still there for the next run.
-                    logger.LogError(ex, "Outbox cleanup failed; trying again in {Interval}.", settings.CleanupInterval);
-                }
-            }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            // Shutting down.
-        }
-    }
+    protected override TimeSpan Interval => options.Value.CleanupInterval;
+
+    protected override Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
+        services.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(options.Value.CleanupBatchSize, cancellationToken);
 }

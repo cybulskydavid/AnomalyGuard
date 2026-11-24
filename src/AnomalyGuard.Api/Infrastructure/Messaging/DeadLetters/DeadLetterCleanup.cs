@@ -7,36 +7,12 @@ public sealed class DeadLetterCleanup(
     IServiceScopeFactory scopeFactory,
     IOptions<DeadLetterOptions> options,
     TimeProvider timeProvider,
-    ILogger<DeadLetterCleanup> logger) : BackgroundService
+    ILogger<DeadLetterCleanup> logger) : PeriodicCleanup(scopeFactory, timeProvider, logger)
 {
-    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
-    {
-        var settings = options.Value;
-        if (!settings.CleanupEnabled)
-            return;
+    protected override bool Enabled => options.Value.CleanupEnabled;
 
-        using var timer = new PeriodicTimer(settings.CleanupInterval, timeProvider);
-        try
-        {
-            do
-            {
-                try
-                {
-                    await using var scope = scopeFactory.CreateAsyncScope();
-                    await scope.ServiceProvider.GetRequiredService<DeadLetterCleaner>()
-                        .DeleteExpiredAsync(settings.CleanupBatchSize, stoppingToken);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
-                {
-                    // E.g. the database is unreachable; the dead letters are still there for the next run.
-                    logger.LogError(ex, "Dead letter cleanup failed; trying again in {Interval}.", settings.CleanupInterval);
-                }
-            }
-            while (await timer.WaitForNextTickAsync(stoppingToken));
-        }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            // Shutting down.
-        }
-    }
+    protected override TimeSpan Interval => options.Value.CleanupInterval;
+
+    protected override Task RunAsync(IServiceProvider services, CancellationToken cancellationToken) =>
+        services.GetRequiredService<DeadLetterCleaner>().DeleteExpiredAsync(options.Value.CleanupBatchSize, cancellationToken);
 }
