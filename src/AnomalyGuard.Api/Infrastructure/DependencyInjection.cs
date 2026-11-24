@@ -51,8 +51,8 @@ public static class DependencyInjection
 
     /// <summary>
     /// Registers the transactional outbox, its background dispatcher and the publisher that talks to the
-    /// local Dapr sidecar, and the recording and cleanup of dead letters (configuration sections "Outbox",
-    /// "DeadLetters" and "Dapr").
+    /// local Dapr sidecar, the cleanups, and the recording of dead letters (configuration sections "Outbox",
+    /// "Outbox:Cleanup", "DeadLetters" and "Dapr").
     /// </summary>
     public static IServiceCollection AddMessaging(this IServiceCollection services)
     {
@@ -62,6 +62,10 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddOptions<OutboxOptions>()
             .BindConfiguration(OutboxOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddOptions<OutboxCleanupOptions>()
+            .BindConfiguration(OutboxCleanupOptions.SectionName)
             .ValidateDataAnnotations()
             .ValidateOnStart();
         services.AddOptions<DeadLetterOptions>()

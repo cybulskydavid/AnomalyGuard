@@ -6,12 +6,12 @@ using OpenTelemetry;
 namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 
 /// <summary>
-/// Deletes published outbox messages once they are older than <see cref="OutboxOptions.RetainPublishedFor"/>.
+/// Deletes published outbox messages once they are older than <see cref="OutboxCleanupOptions.RetainPublishedFor"/>.
 /// Unpublished messages are never deleted, however old: they still have to go out.
 /// </summary>
 public sealed class OutboxCleaner(
     AnomalyGuardDbContext dbContext,
-    IOptions<OutboxOptions> options,
+    IOptions<OutboxCleanupOptions> options,
     TimeProvider timeProvider,
     ILogger<OutboxCleaner> logger)
 {

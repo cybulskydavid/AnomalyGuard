@@ -60,6 +60,7 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:AnomalyGuard", _postgres.GetConnectionString());
         builder.UseSetting("Outbox:DispatcherEnabled", "false");
+        builder.UseSetting("Outbox:Cleanup:Enabled", "false");
         builder.UseSetting("DeadLetters:CleanupEnabled", "false");
         builder.ConfigureTestServices(services =>
         {
