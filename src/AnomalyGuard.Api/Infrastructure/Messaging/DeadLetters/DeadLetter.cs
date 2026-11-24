@@ -29,7 +29,7 @@ public sealed class DeadLetter
     /// of the whole body, since without an identity only the content tells two messages apart. So neither
     /// the same id from another source, nor an id that differs only in its last characters, nor another
     /// message without a source is taken for a copy. A hash keeps the unique index small however long the
-    /// parts are. The migration DeadLetterIdentity computes the same key in SQL.
+    /// parts are. New keys are compared with the stored ones, so the way a key is built must not change.
     /// </summary>
     public string Key { get; private set; } = null!;
 
@@ -56,8 +56,7 @@ public sealed class DeadLetter
             ? Sha256Hex($"event:{Part(topic)}{Part(source)}{Part(eventId)}")
             : Sha256Hex($"body:{body}");
 
-    // Each part prefixed with its length in UTF-8 bytes, so the boundaries between them are unambiguous;
-    // PostgreSQL's octet_length gives the same number.
+    // Each part prefixed with its length in UTF-8 bytes, so the boundaries between them are unambiguous.
     private static string Part(string value) => $"{Encoding.UTF8.GetByteCount(value)}:{value}";
 
     private static string Sha256Hex(string text) => Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

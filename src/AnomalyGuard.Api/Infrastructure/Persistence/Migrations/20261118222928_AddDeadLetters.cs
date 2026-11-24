@@ -16,8 +16,10 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                 columns: table => new
                 {
                     id = table.Column<Guid>(type: "uuid", nullable: false),
-                    topic = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
-                    event_id = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
+                    topic = table.Column<string>(type: "text", nullable: false),
+                    source = table.Column<string>(type: "text", nullable: false),
+                    event_id = table.Column<string>(type: "text", nullable: false),
+                    key = table.Column<string>(type: "character(64)", fixedLength: true, maxLength: 64, nullable: false),
                     body = table.Column<string>(type: "text", nullable: false),
                     received_at = table.Column<DateTimeOffset>(type: "timestamp with time zone", nullable: false)
                 },
@@ -27,9 +29,9 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                 });
 
             migrationBuilder.CreateIndex(
-                name: "ix_dead_letters_topic_event_id",
+                name: "ix_dead_letters_key",
                 table: "dead_letters",
-                columns: new[] { "topic", "event_id" },
+                column: "key",
                 unique: true);
         }
 
