@@ -2,7 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
-using AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
+using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using AnomalyGuard.Api.Presentation.Events;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -63,13 +63,16 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
     {
         // Through one store and one DbContext: a copy must leave nothing that the next record would trip over.
         await using var scope = factory.Services.CreateAsyncScope();
-        var store = scope.ServiceProvider.GetRequiredService<DeadLetterStore>();
-        var copied = CloudEvent($"copied-{Guid.NewGuid()}");
+        var store = scope.ServiceProvider.GetRequiredService<IDeadLetterStore>();
+        var copied = Delivery($"copied-{Guid.NewGuid()}");
 
-        Assert.True((await store.RecordAsync(copied, CancellationToken.None)).IsNew);
-        Assert.False((await store.RecordAsync(copied, CancellationToken.None)).IsNew);
-        Assert.True((await store.RecordAsync(CloudEvent($"next-{Guid.NewGuid()}"), CancellationToken.None)).IsNew);
+        Assert.True(await store.RecordAsync(copied, CancellationToken.None));
+        Assert.False(await store.RecordAsync(copied, CancellationToken.None));
+        Assert.True(await store.RecordAsync(Delivery($"next-{Guid.NewGuid()}"), CancellationToken.None));
     }
+
+    private static DeadLetterDelivery Delivery(string id) =>
+        new("transaction.analysis-requested.v1", "anomaly-worker", id, CloudEvent(id));
 
     private Task<int> RowsWithIdPrefixAsync(string prefix) =>
         factory.WithDbContextAsync(db => db.DeadLetters.CountAsync(d => d.EventId.StartsWith(prefix)));

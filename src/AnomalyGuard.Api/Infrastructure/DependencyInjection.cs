@@ -81,7 +81,7 @@ public static class DependencyInjection
         services.AddHostedService<OutboxDispatcher>();
         services.AddScoped<OutboxCleaner>();
         services.AddHostedService<OutboxCleanup>();
-        services.AddScoped<DeadLetterStore>();
+        services.AddScoped<IDeadLetterStore, DeadLetterStore>();
         services.AddScoped<DeadLetterCleaner>();
         services.AddHostedService<DeadLetterCleanup>();
 
