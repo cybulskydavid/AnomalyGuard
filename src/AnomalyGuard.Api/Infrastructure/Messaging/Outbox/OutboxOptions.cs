@@ -42,4 +42,11 @@ public sealed class OutboxOptions
     /// <summary>How often the cleanup runs.</summary>
     [Range(typeof(TimeSpan), "00:00:01", "1.00:00:00")]
     public TimeSpan CleanupInterval { get; init; }
+
+    /// <summary>
+    /// Messages the cleanup deletes per statement: a backlog goes in several short statements rather than
+    /// in one that grows with it.
+    /// </summary>
+    [Range(1, 100_000)]
+    public int CleanupBatchSize { get; init; }
 }

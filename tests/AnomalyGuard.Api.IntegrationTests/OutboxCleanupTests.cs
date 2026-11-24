@@ -43,4 +43,23 @@ public sealed class OutboxCleanupTests(AnomalyGuardApiFactory factory) : IClassF
 
         Assert.Equal(0, await factory.CleanUpOutboxAsync());
     }
+
+    [Fact]
+    public async Task Cleanup_goes_on_batch_after_batch_until_nothing_expired_is_left()
+    {
+        var expired = new List<Guid>();
+        for (var i = 0; i < 5; i++)
+            expired.Add(await AddAsync(createdAgo: TimeSpan.FromDays(10), publishedAgo: TimeSpan.FromDays(9)));
+        var recent = await AddAsync(createdAgo: TimeSpan.FromDays(2), publishedAgo: TimeSpan.FromDays(1));
+        var unsent = await AddAsync(createdAgo: TimeSpan.FromDays(30), publishedAgo: null);
+
+        // Batches of 2, 2 and 1: the cleanup must go on after a full batch and stop after the short one.
+        var deleted = await factory.CleanUpOutboxAsync(batchSize: 2);
+
+        var left = await factory.WithDbContextAsync(db => db.OutboxMessages.Select(m => m.Id).ToListAsync());
+        Assert.Equal(5, deleted);
+        Assert.All(expired, id => Assert.DoesNotContain(id, left));
+        Assert.Contains(recent, left);
+        Assert.Contains(unsent, left);
+    }
 }

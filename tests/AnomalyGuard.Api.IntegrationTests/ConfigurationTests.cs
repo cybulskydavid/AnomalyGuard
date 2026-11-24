@@ -41,6 +41,7 @@ public sealed class ConfigurationTests(AnomalyGuardApiFactory factory) : IClassF
     [InlineData("Outbox:RetryDelay", "00:00:00")]
     [InlineData("Outbox:MaxRetryDelay", "00:00:00")]
     [InlineData("Outbox:BatchSize", "0")]
+    [InlineData("Outbox:CleanupBatchSize", "0")]
     [InlineData("Preview:WorkerAppId", "")]
     [InlineData("Preview:Timeout", "00:00:00")]
     public void Invalid_setting_stops_the_app_at_startup(string key, string value)

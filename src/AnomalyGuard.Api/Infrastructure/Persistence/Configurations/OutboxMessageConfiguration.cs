@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace AnomalyGuard.Api.Infrastructure.Persistence.Configurations;
 
-/// <summary>Table mapping of the outbox; the partial index keeps finding unsent messages cheap.</summary>
+/// <summary>Table mapping of the outbox; partial indexes keep finding unsent messages, and expired sent ones, cheap.</summary>
 internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage>
 {
     public void Configure(EntityTypeBuilder<OutboxMessage> builder)
@@ -20,5 +20,10 @@ internal sealed class OutboxMessageConfiguration : IEntityTypeConfiguration<Outb
         builder.HasIndex(m => m.NextAttemptAt)
             .HasFilter("published_at IS NULL")
             .HasDatabaseName("ix_outbox_messages_unpublished");
+
+        // The cleanup takes the oldest sent messages from this one, a batch at a time (OutboxCleaner).
+        builder.HasIndex(m => m.PublishedAt)
+            .HasFilter("published_at IS NOT NULL")
+            .HasDatabaseName("ix_outbox_messages_published");
     }
 }

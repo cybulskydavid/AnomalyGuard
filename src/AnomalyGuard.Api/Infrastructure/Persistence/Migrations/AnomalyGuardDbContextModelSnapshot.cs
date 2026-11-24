@@ -471,6 +471,10 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .HasDatabaseName("ix_outbox_messages_unpublished")
                         .HasFilter("published_at IS NULL");
 
+                    b.HasIndex("PublishedAt")
+                        .HasDatabaseName("ix_outbox_messages_published")
+                        .HasFilter("published_at IS NOT NULL");
+
                     b.ToTable("outbox_messages", (string)null);
                 });
 

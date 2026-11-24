@@ -23,7 +23,8 @@ public sealed class OutboxCleanup(
                 try
                 {
                     await using var scope = scopeFactory.CreateAsyncScope();
-                    await scope.ServiceProvider.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(stoppingToken);
+                    await scope.ServiceProvider.GetRequiredService<OutboxCleaner>()
+                        .DeleteExpiredAsync(settings.CleanupBatchSize, stoppingToken);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
                 {

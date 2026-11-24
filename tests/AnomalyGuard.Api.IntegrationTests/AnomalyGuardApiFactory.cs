@@ -101,10 +101,10 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
     }
 
     /// <summary>Runs the outbox cleanup once, as the background service would.</summary>
-    public async Task<int> CleanUpOutboxAsync()
+    public async Task<int> CleanUpOutboxAsync(int batchSize = 1000)
     {
         await using var scope = Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(CancellationToken.None);
+        return await scope.ServiceProvider.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(batchSize, CancellationToken.None);
     }
 
     /// <summary>A fresh tenant + customer + account, so tests do not share history.</summary>
