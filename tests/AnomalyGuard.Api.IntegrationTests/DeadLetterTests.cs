@@ -2,8 +2,10 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
 using AnomalyGuard.Api.Presentation.Events;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace AnomalyGuard.Api.IntegrationTests;
 
@@ -42,6 +44,31 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
         var row = Assert.Single(rows);
         Assert.Equal("transaction.analysis-requested.v1", row.Topic);
         Assert.Contains("\"unreadable\":true", row.Body);
+    }
+
+    [Fact]
+    public async Task Copies_delivered_at_the_same_time_are_recorded_once_and_all_acknowledged()
+    {
+        var id = $"concurrent-{Guid.NewGuid()}";
+
+        // The unique index decides inside the INSERT, so no copy fails, however they interleave.
+        var statuses = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => DeliverAsync(CloudEvent(id))));
+
+        Assert.All(statuses, status => Assert.Equal("SUCCESS", status));
+        Assert.Equal(1, await RowsWithIdPrefixAsync(id));
+    }
+
+    [Fact]
+    public async Task A_copy_leaves_nothing_behind_for_the_next_dead_letter()
+    {
+        // Through one store and one DbContext: a copy must leave nothing that the next record would trip over.
+        await using var scope = factory.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<DeadLetterStore>();
+        var copied = CloudEvent($"copied-{Guid.NewGuid()}");
+
+        Assert.True((await store.RecordAsync(copied, CancellationToken.None)).IsNew);
+        Assert.False((await store.RecordAsync(copied, CancellationToken.None)).IsNew);
+        Assert.True((await store.RecordAsync(CloudEvent($"next-{Guid.NewGuid()}"), CancellationToken.None)).IsNew);
     }
 
     private Task<int> RowsWithIdPrefixAsync(string prefix) =>

@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Npgsql;
 
 namespace AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
 
@@ -15,18 +14,17 @@ public sealed class DeadLetterStore(AnomalyGuardDbContext dbContext, TimeProvide
     {
         var (topic, source, eventId) = Identify(body);
         var letter = DeadLetter.Create(topic, source, eventId, body, timeProvider.GetUtcNow());
-        dbContext.DeadLetters.Add(letter);
-        try
-        {
-            await dbContext.SaveChangesAsync(cancellationToken);
-            return (letter, true);
-        }
-        catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
-        {
-            // Not stored; detached, or the next save on this context would try to insert it again.
-            dbContext.Entry(letter).State = EntityState.Detached;
-            return (letter, false);
-        }
+
+        // A copy is the expected case, not an error: the unique index on the key decides within the statement,
+        // also between copies that arrive at the same time. A copy inserts nothing and throws nothing, leaves
+        // no ERROR in PostgreSQL's log and nothing tracked in the DbContext.
+        var inserted = await dbContext.Database.ExecuteSqlAsync($"""
+            INSERT INTO dead_letters (id, topic, source, event_id, key, body, received_at)
+            VALUES ({letter.Id}, {letter.Topic}, {letter.Source}, {letter.EventId}, {letter.Key}, {letter.Body}, {letter.ReceivedAt})
+            ON CONFLICT (key) DO NOTHING
+            """, cancellationToken);
+
+        return (letter, inserted == 1);
     }
 
     /// <summary>

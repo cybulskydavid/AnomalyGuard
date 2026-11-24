@@ -33,7 +33,9 @@ public static class DeadLetterSubscriber
         else
             logger.LogInformation("Dead letter {EventId} from {Topic} was already recorded.", letter.EventId, letter.Topic);
 
-        // SUCCESS only once it is stored; if storing fails, the exception (500) makes Dapr deliver it again.
+        // SUCCESS once it is stored, by this delivery or an earlier one: a copy is acknowledged, not dropped
+        // (DROP would report it as a rejected message). If storing fails, the exception (500) makes Dapr
+        // deliver it again.
         return TypedResults.Ok(DaprDeliveryStatus.Success);
     }
 }
