@@ -26,9 +26,11 @@ public sealed class DeadLetter
     /// <summary>
     /// What makes a redelivery the same dead letter, as a SHA-256: of the topic, the source and the id, all
     /// in full, when the event has all three (CloudEvents makes source and id together unique); otherwise
-    /// of the whole body, since without an identity only the content tells two messages apart. So neither
-    /// the same id from another source, nor an id that differs only in its last characters, nor another
-    /// message without a source is taken for a copy. A hash keeps the unique index small however long the
+    /// of the topic, the id and the whole body, since without an identity only the content tells two messages
+    /// apart. For one that could not be read the id is a hash of its original bytes, so neither the same
+    /// broken body on another topic nor two bodies whose text came out the same is taken for a copy, and
+    /// neither is the same id from another source, an id that differs only in its last characters, or
+    /// another message without a source. A hash keeps the unique index small however long the
     /// parts are. New keys are compared with the stored ones, so the way a key is built must not change.
     /// </summary>
     public string Key { get; private set; } = null!;
@@ -54,7 +56,7 @@ public sealed class DeadLetter
     private static string KeyOf(string topic, string source, string eventId, string body) =>
         topic.Length > 0 && source.Length > 0 && eventId.Length > 0
             ? Sha256Hex($"event:{Part(topic)}{Part(source)}{Part(eventId)}")
-            : Sha256Hex($"body:{body}");
+            : Sha256Hex($"body:{Part(topic)}{Part(eventId)}{body}");
 
     // Each part prefixed with its length in UTF-8 bytes, so the boundaries between them are unambiguous.
     private static string Part(string value) => $"{Encoding.UTF8.GetByteCount(value)}:{value}";

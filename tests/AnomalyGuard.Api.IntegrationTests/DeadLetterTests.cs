@@ -133,4 +133,116 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
         Assert.Equal("(unreadable)", row.Topic);
         Assert.StartsWith("sha256:", row.EventId);
     }
+
+    /// <summary>
+    /// What the sidecar delivers with rawPayload (subscriptions.yaml): the original bytes in a CloudEvent of its
+    /// own, with the dead-letter topic and a fresh id on every delivery (measured with Dapr 1.19).
+    /// </summary>
+    private static string FromSidecar(byte[] original, string topic = "transaction.analyzed.v1") => JsonSerializer.Serialize(new
+    {
+        data_base64 = Convert.ToBase64String(original),
+        datacontenttype = "application/octet-stream",
+        id = Guid.NewGuid().ToString(),
+        pubsubname = "eventbus",
+        source = "Dapr",
+        specversion = "1.0",
+        topic = topic + ".deadletter",
+        type = "com.dapr.event.sent"
+    });
+
+    [Fact]
+    public async Task Dead_letter_from_the_sidecar_is_unwrapped_and_its_redelivery_is_a_copy()
+    {
+        var id = $"wrapped-{Guid.NewGuid()}";
+        var original = CloudEvent(id);
+
+        Assert.Equal("SUCCESS", await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes(original))));
+        Assert.Equal("SUCCESS", await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes(original)))); // another wrapper id
+
+        var row = Assert.Single(await factory.WithDbContextAsync(db => db.DeadLetters.Where(d => d.EventId == id).ToListAsync()));
+        Assert.Equal("transaction.analysis-requested.v1", row.Topic); // the original topic, not the dead-letter one
+        Assert.Equal("anomaly-worker", row.Source);
+        Assert.Equal(original, row.Body);
+    }
+
+    [Fact]
+    public async Task Envelope_that_cannot_be_read_is_recorded_from_the_sidecars_wrapper()
+    {
+        // The case rawPayload is for: without it the sidecar could not read the envelope and never called the API.
+        var original = $$"""{"specversion":"1.0","id":"broken-{{Guid.NewGuid()}}","data":{oops""";
+
+        Assert.Equal("SUCCESS", await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes(original))));
+
+        var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body == original));
+        Assert.Equal("transaction.analyzed.v1", row.Topic); // from the sidecar's envelope
+        Assert.StartsWith("sha256:", row.EventId);
+    }
+
+    private Task<int> RowsWithBodyContainingAsync(string marker) =>
+        factory.WithDbContextAsync(db => db.DeadLetters.CountAsync(d => d.Body.Contains(marker)));
+
+    [Fact]
+    public async Task The_same_unreadable_body_on_two_topics_is_two_dead_letters()
+    {
+        var marker = Guid.NewGuid().ToString();
+        var original = Encoding.UTF8.GetBytes($$"""{"id":"{{marker}}","data":{oops""");
+
+        await DeliverAsync(FromSidecar(original, "transaction.analyzed.v1"));
+        await DeliverAsync(FromSidecar(original, "transaction.analysis-requested.v1"));
+        await DeliverAsync(FromSidecar(original, "transaction.analyzed.v1")); // a copy
+
+        Assert.Equal(2, await RowsWithBodyContainingAsync(marker));
+    }
+
+    [Fact]
+    public async Task Bodies_whose_text_comes_out_the_same_are_two_dead_letters()
+    {
+        // A NUL is stored as U+FFFD, so as text these two are equal; their bytes are not.
+        var marker = Guid.NewGuid().ToString();
+
+        await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes($"binary {marker} \0")));
+        await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes($"binary {marker} �")));
+
+        Assert.Equal(2, await RowsWithBodyContainingAsync(marker));
+    }
+
+    [Fact]
+    public async Task Id_that_cannot_be_decoded_is_recorded_under_a_hash_of_the_body()
+    {
+        // A lone surrogate: JSON accepts the escape, but .NET cannot turn it into a string.
+        var marker = Guid.NewGuid().ToString();
+        var body = $$"""{"specversion":"1.0","id":"{{marker}}\ud800","source":"e2e","topic":"transaction.analyzed.v1"}""";
+
+        Assert.Equal("SUCCESS", await DeliverAsync(body));
+
+        var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body.Contains(marker)));
+        Assert.Equal("(unreadable)", row.Topic);
+        Assert.StartsWith("sha256:", row.EventId);
+    }
+
+    [Fact]
+    public async Task Nul_in_the_identity_is_recorded_under_a_hash_of_the_body()
+    {
+        // JSON may escape a NUL (\u0000); read, it is a character PostgreSQL's text cannot hold.
+        var marker = Guid.NewGuid().ToString();
+        var body = CloudEvent($"nul-{marker}\u0000");
+
+        Assert.Equal("SUCCESS", await DeliverAsync(body));
+
+        var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body == body));
+        Assert.Equal("(unreadable)", row.Topic);
+        Assert.StartsWith("sha256:", row.EventId);
+    }
+
+    [Fact]
+    public async Task Nul_byte_in_the_original_is_stored_replaced()
+    {
+        var marker = Guid.NewGuid().ToString();
+        var original = Encoding.UTF8.GetBytes($"binary {marker} \0 end");
+
+        Assert.Equal("SUCCESS", await DeliverAsync(FromSidecar(original)));
+
+        var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body.Contains(marker)));
+        Assert.Equal($"binary {marker} � end", row.Body);
+    }
 }
