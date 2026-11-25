@@ -33,6 +33,11 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                 table: "dead_letters",
                 column: "key",
                 unique: true);
+
+            migrationBuilder.CreateIndex(
+                name: "ix_dead_letters_received_at",
+                table: "dead_letters",
+                column: "received_at");
         }
 
         /// <inheritdoc />

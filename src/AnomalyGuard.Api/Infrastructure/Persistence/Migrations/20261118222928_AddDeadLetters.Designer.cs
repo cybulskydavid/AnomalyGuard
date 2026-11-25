@@ -421,6 +421,9 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_dead_letters_key");
 
+                    b.HasIndex("ReceivedAt")
+                        .HasDatabaseName("ix_dead_letters_received_at");
+
                     b.ToTable("dead_letters", (string)null);
                 });
 
