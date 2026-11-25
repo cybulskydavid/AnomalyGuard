@@ -9,7 +9,7 @@ public sealed class DeadLetterCleanupTests(AnomalyGuardApiFactory factory) : ICl
     private async Task<Guid> AddAsync(TimeSpan receivedAgo)
     {
         var letter = DeadLetter.Create(
-            "transaction.analyzed.v1", "anomaly-worker", $"cleanup-{Guid.NewGuid()}", "{}", factory.Clock.GetUtcNow() - receivedAgo);
+            "transaction.analyzed.v1", "anomaly-worker", $"cleanup-{Guid.NewGuid()}", "{}"u8.ToArray(), factory.Clock.GetUtcNow() - receivedAgo);
         await factory.WithDbContextAsync(async db =>
         {
             db.DeadLetters.Add(letter);

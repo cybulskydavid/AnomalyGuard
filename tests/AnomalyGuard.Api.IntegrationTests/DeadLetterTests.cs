@@ -72,7 +72,7 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
     }
 
     private static DeadLetterDelivery Delivery(string id) =>
-        new("transaction.analysis-requested.v1", "anomaly-worker", id, CloudEvent(id));
+        new("transaction.analysis-requested.v1", "anomaly-worker", id, Encoding.UTF8.GetBytes(CloudEvent(id)));
 
     private Task<int> RowsWithIdPrefixAsync(string prefix) =>
         factory.WithDbContextAsync(db => db.DeadLetters.CountAsync(d => d.EventId.StartsWith(prefix)));
@@ -131,7 +131,7 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
 
         var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body == body));
         Assert.Equal("(unreadable)", row.Topic);
-        Assert.StartsWith("sha256:", row.EventId);
+        Assert.Equal("", row.EventId);
     }
 
     /// <summary>
@@ -175,7 +175,7 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
 
         var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body == original));
         Assert.Equal("transaction.analyzed.v1", row.Topic); // from the sidecar's envelope
-        Assert.StartsWith("sha256:", row.EventId);
+        Assert.Equal("", row.EventId);
     }
 
     private Task<int> RowsWithBodyContainingAsync(string marker) =>
@@ -207,7 +207,7 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
     }
 
     [Fact]
-    public async Task Id_that_cannot_be_decoded_is_recorded_under_a_hash_of_the_body()
+    public async Task Id_that_cannot_be_decoded_is_recorded_without_one()
     {
         // A lone surrogate: JSON accepts the escape, but .NET cannot turn it into a string.
         var marker = Guid.NewGuid().ToString();
@@ -217,21 +217,21 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
 
         var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body.Contains(marker)));
         Assert.Equal("(unreadable)", row.Topic);
-        Assert.StartsWith("sha256:", row.EventId);
+        Assert.Equal("", row.EventId);
     }
 
     [Fact]
-    public async Task Nul_in_the_identity_is_recorded_under_a_hash_of_the_body()
+    public async Task Nul_in_the_id_is_stored_replaced_and_still_tells_two_ids_apart()
     {
         // JSON may escape a NUL (\u0000); read, it is a character PostgreSQL's text cannot hold.
         var marker = Guid.NewGuid().ToString();
-        var body = CloudEvent($"nul-{marker}\u0000");
 
-        Assert.Equal("SUCCESS", await DeliverAsync(body));
+        Assert.Equal("SUCCESS", await DeliverAsync(CloudEvent($"nul-{marker}\u0000")));
+        Assert.Equal("SUCCESS", await DeliverAsync(CloudEvent($"nul-{marker}�"))); // the same text once stored
 
-        var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body == body));
-        Assert.Equal("(unreadable)", row.Topic);
-        Assert.StartsWith("sha256:", row.EventId);
+        var rows = await factory.WithDbContextAsync(db => db.DeadLetters.Where(d => d.EventId == $"nul-{marker}�").ToListAsync());
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, row => Assert.Equal("transaction.analysis-requested.v1", row.Topic));
     }
 
     [Fact]

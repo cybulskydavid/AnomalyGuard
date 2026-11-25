@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Abstractions.Messaging;
@@ -37,10 +36,11 @@ public static class DeadLetterSubscriber
         var delivery = Identify(Unwrap(await reader.ReadToEndAsync(cancellationToken)));
         var isNew = await store.RecordAsync(delivery, cancellationToken);
 
+        var eventId = delivery.EventId.Length > 0 ? delivery.EventId : "(no id)";
         if (isNew)
-            logger.LogWarning("Dead letter {EventId} recorded from {Topic}.", delivery.EventId, delivery.Topic);
+            logger.LogWarning("Dead letter {EventId} recorded from {Topic}.", eventId, delivery.Topic);
         else
-            logger.LogInformation("Dead letter {EventId} from {Topic} was already recorded.", delivery.EventId, delivery.Topic);
+            logger.LogInformation("Dead letter {EventId} from {Topic} was already recorded.", eventId, delivery.Topic);
 
         // SUCCESS once it is stored, by this delivery or an earlier one: a copy is acknowledged, not dropped
         // (DROP would report it as a rejected message). If storing fails, the exception (500) makes Dapr
@@ -82,19 +82,16 @@ public static class DeadLetterSubscriber
     }
 
     /// <summary>
-    /// Topic, source and id from the CloudEvent, each empty when missing (the dead letter is then told apart by
-    /// its body). One whose identity cannot be read is recorded under the topic it was published to, or
-    /// "(unreadable)" when that is not known, with a hash of its original bytes as its id: not of its text,
-    /// which may have lost the difference between two messages (see <see cref="Storable"/>). That covers a body
-    /// that is not JSON, a string JSON accepts but .NET cannot decode (a lone surrogate, which GetString
-    /// rejects), and a NUL character, escaped as \u0000, which PostgreSQL's text cannot hold.
+    /// Topic, source and id as the CloudEvent gives them, the source empty when it has none. When the identity
+    /// cannot be read (not JSON, no topic or id, or a string .NET cannot decode, such as a lone surrogate, which
+    /// GetString rejects), the topic is the one the message was published to and source and id are empty;
+    /// the dead letter is then told apart by its bytes (see DeadLetter.Key).
     /// </summary>
     private static DeadLetterDelivery Identify(Original original)
     {
-        var body = Storable(Encoding.UTF8.GetString(original.Bytes));
         try
         {
-            using var document = JsonDocument.Parse(body);
+            using var document = JsonDocument.Parse(original.Bytes);
             var root = document.RootElement;
             if (root.ValueKind == JsonValueKind.Object
                 && root.TryGetProperty("topic", out var topic) && topic.ValueKind == JsonValueKind.String
@@ -103,9 +100,7 @@ public static class DeadLetterSubscriber
                 var source = root.TryGetProperty("source", out var value) && value.ValueKind == JsonValueKind.String
                     ? value.GetString()!
                     : "";
-                var delivery = new DeadLetterDelivery(topic.GetString()!, source, id.GetString()!, body);
-                if (!(delivery.Topic + delivery.Source + delivery.EventId).Contains('\0'))
-                    return delivery;
+                return new DeadLetterDelivery(topic.GetString()!, source, id.GetString()!, original.Bytes);
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)
@@ -113,13 +108,6 @@ public static class DeadLetterSubscriber
             // Not even JSON, or a string that cannot be decoded; recorded as it is.
         }
 
-        return new DeadLetterDelivery(
-            original.Topic ?? "(unreadable)", "", "sha256:" + Convert.ToHexStringLower(SHA256.HashData(original.Bytes)), body);
+        return new DeadLetterDelivery(original.Topic ?? "(unreadable)", "", "", original.Bytes);
     }
-
-    /// <summary>
-    /// The text with any NUL character replaced (U+FFFD): PostgreSQL's text cannot hold one, and the insert would
-    /// fail on every redelivery. Bytes that are not UTF-8 are replaced the same way when the text is decoded.
-    /// </summary>
-    private static string Storable(string text) => text.Contains('\0') ? text.Replace('\0', '\uFFFD') : text;
 }

@@ -261,10 +261,9 @@ def scenario_unreadable_envelopes_are_recorded() -> None:
         probes[topic] = f"e2e-broken-{uuid.uuid4()}"
         redis("XADD", topic, "*", "data", f'{{"specversion":"1.0","id":"{probes[topic]}","data":{{oops')
     for topic, probe in probes.items():
-        # Recorded under the topic it was published to, with a hash of its bytes as its id.
+        # Recorded under the topic it was published to, without an id: its identity could not be read.
         wait_until(f"the unreadable {topic} message in dead_letters", lambda: sql(
-            f"SELECT topic || ' ' || left(event_id, 7) FROM dead_letters WHERE body LIKE '%{probe}%'")
-            == f"{topic} sha256:", 90)
+            f"SELECT topic || '|' || event_id FROM dead_letters WHERE body LIKE '%{probe}%'") == f"{topic}|", 90)
 
 
 def scenario_worker_offline() -> None:
