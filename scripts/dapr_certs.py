@@ -31,13 +31,16 @@ SENTRY_CONFIG = ROOT / "infrastructure" / "dapr" / "sentry"
 ENV_FILE = ROOT / "infrastructure" / ".env"
 SENTRY_IMAGE = "daprio/sentry:1.19.1"
 FILES = ("ca.crt", "issuer.crt", "issuer.key")
+# Sentry runs as you, so it can read the key that only you may read. Windows has no user ids, and Docker
+# Desktop's mounts do not check them; there it keeps the image's own user (nonroot in Dapr's images).
+USER = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "65532:65532"
 
 
 def generate() -> None:
     CERTS.mkdir(parents=True, exist_ok=True)
     name = f"dapr-certs-{os.getpid()}"
     subprocess.run([
-        "docker", "run", "-d", "--name", name, "--user", f"{os.getuid()}:{os.getgid()}",
+        "docker", "run", "-d", "--name", name, "--user", USER,
         "-v", f"{CERTS}:/certs", "-v", f"{SENTRY_CONFIG}:/config:ro",
         SENTRY_IMAGE, "./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml",
     ], check=True, capture_output=True)
@@ -61,7 +64,7 @@ def sentry_accepts() -> str | None:
     """
     name = f"dapr-certs-check-{os.getpid()}"
     subprocess.run([
-        "docker", "run", "-d", "--name", name, "--user", f"{os.getuid()}:{os.getgid()}",
+        "docker", "run", "-d", "--name", name, "--user", USER,
         "-v", f"{CERTS}:/certs:ro", "-v", f"{SENTRY_CONFIG}:/config:ro",
         SENTRY_IMAGE, "./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml",
     ], check=True, capture_output=True)
@@ -108,7 +111,7 @@ def problem() -> str | None:
 def write_env() -> None:
     """Sets DAPR_TRUST_ANCHORS and DAPR_CERTS_USER in infrastructure/.env, keeping any other lines."""
     anchors = (CERTS / "ca.crt").read_text().strip().replace("\n", "\\n")
-    values = {"DAPR_TRUST_ANCHORS": f'"{anchors}\\n"', "DAPR_CERTS_USER": f'"{os.getuid()}:{os.getgid()}"'}
+    values = {"DAPR_TRUST_ANCHORS": f'"{anchors}\\n"', "DAPR_CERTS_USER": f'"{USER}"'}
     lines = ENV_FILE.read_text().splitlines() if ENV_FILE.exists() else []
     kept = [line for line in lines if line.split("=", 1)[0] not in values]
     ENV_FILE.write_text("\n".join(kept + [f"{key}={value}" for key, value in values.items()]) + "\n")
