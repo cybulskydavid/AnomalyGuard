@@ -100,7 +100,10 @@ public static class DeadLetterSubscriber
                 var source = root.TryGetProperty("source", out var value) && value.ValueKind == JsonValueKind.String
                     ? value.GetString()!
                     : "";
-                return new DeadLetterDelivery(topic.GetString()!, source, id.GetString()!, original.Bytes);
+                // An empty topic says nothing; the one the message was published to still tells two apart.
+                var named = topic.GetString()!;
+                return new DeadLetterDelivery(
+                    named.Length > 0 ? named : original.Topic ?? "", source, id.GetString()!, original.Bytes);
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException)

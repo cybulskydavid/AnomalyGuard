@@ -195,6 +195,23 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
     }
 
     [Fact]
+    public async Task Empty_topic_gives_way_to_the_topic_the_message_was_published_to()
+    {
+        // Readable, but its topic says nothing: on two topics it is still two dead letters, each under its own.
+        var marker = Guid.NewGuid().ToString();
+        var original = Encoding.UTF8.GetBytes($$$"""{"specversion":"1.0","topic":"","id":"{{{marker}}}","data":{}}""");
+
+        await DeliverAsync(FromSidecar(original, "transaction.analyzed.v1"));
+        await DeliverAsync(FromSidecar(original, "transaction.analysis-requested.v1"));
+        await DeliverAsync(FromSidecar(original, "transaction.analyzed.v1")); // a copy
+
+        var topics = await factory.WithDbContextAsync(db =>
+            db.DeadLetters.Where(d => d.EventId == marker).Select(d => d.Topic).OrderBy(t => t).ToListAsync());
+        string[] expected = ["transaction.analysis-requested.v1", "transaction.analyzed.v1"];
+        Assert.Equal(expected, topics);
+    }
+
+    [Fact]
     public async Task Bodies_whose_text_comes_out_the_same_are_two_dead_letters()
     {
         // A NUL is stored as U+FFFD, so as text these two are equal; their bytes are not.
