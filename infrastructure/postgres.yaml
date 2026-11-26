@@ -1,0 +1,27 @@
+# The database alone, for running the API from an IDE (`dotnet run`, no messaging):
+#     docker compose -f infrastructure/postgres.yaml up -d
+# A file of its own because compose.yaml needs the sidecars' certificates (scripts/dapr_certs.py) before
+# Compose starts any of its services. compose.yaml includes this file; both use the project anomaly-guard,
+# so they share the same container and volume.
+name: anomaly-guard
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: anomaly_guard
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      # 5433 on the host, so it does not collide with a PostgreSQL already listening on 5432.
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d anomaly_guard"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+volumes:
+  postgres-data:

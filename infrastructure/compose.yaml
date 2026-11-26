@@ -1,9 +1,14 @@
 # Local development stack: the API and the worker, each with its Dapr sidecar, plus PostgreSQL, Redis
 # and Jaeger (traces, http://localhost:16686).
 #   Everything:     docker compose -f infrastructure/compose.yaml up -d --build
+#                   (once before: python3 scripts/dapr_certs.py, the sidecars' certificates)
 #   Database only (API run with `dotnet run`, no messaging):
-#                   docker compose -f infrastructure/compose.yaml up -d postgres
+#                   docker compose -f infrastructure/postgres.yaml up -d
 name: anomaly-guard
+
+# The database, in a file of its own so that it starts without the certificates this file requires.
+include:
+  - postgres.yaml
 
 # Shared secret: each sidecar sends it to its app in the dapr-api-token header, and the apps admit only
 # calls that carry it. A demo value; in production it would come from a secret store.
@@ -86,23 +91,6 @@ services:
     command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/config.yaml"]
     network_mode: "service:anomaly-worker"
 
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: anomaly_guard
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      # 5433 on the host, so it does not collide with a PostgreSQL already listening on 5432.
-      - "127.0.0.1:5433:5432"
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d anomaly_guard"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-
   # Broker behind the Dapr "eventbus" component; the apps never talk to it directly.
   # Append-only file on a volume: in the test, a message the broker accepted survived a killed Redis process and
   # a new container. Without it, kill -9 rolled Redis back to its last snapshot, and a request the outbox had
@@ -142,5 +130,4 @@ services:
       - "127.0.0.1:16686:16686"
 
 volumes:
-  postgres-data:
   redis-data:

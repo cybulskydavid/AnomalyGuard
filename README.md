@@ -64,7 +64,7 @@ Emptying the outbox on the old version also sends any request written with a num
 
 A fresh stack, or one already on the volume, needs none of this.
 
-To debug the API in an IDE without Dapr, start only the database (`$c up -d postgres`) and run `dotnet run --project src/AnomalyGuard.Api --launch-profile http`. Transactions are stored, but no analyses arrive. Don't run both ways at once; they use the same port.
+To debug the API in an IDE without Dapr, start only the database (`docker compose -f infrastructure/postgres.yaml up -d`, which needs no certificates) and run `dotnet run --project src/AnomalyGuard.Api --launch-profile http`. Transactions are stored, but no analyses arrive. Don't run both ways at once; they use the same port.
 
 ## Try it
 
