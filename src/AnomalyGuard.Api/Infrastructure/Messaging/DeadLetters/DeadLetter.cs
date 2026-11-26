@@ -69,5 +69,5 @@ public sealed class DeadLetter
 
     private static string Sha256Hex(byte[] bytes) => Convert.ToHexStringLower(SHA256.HashData(bytes));
 
-    private static string Storable(string text) => text.Contains('\0') ? text.Replace('\0', '�') : text;
+    private static string Storable(string text) => text.Contains('\0') ? text.Replace('\0', '\uFFFD') : text;
 }

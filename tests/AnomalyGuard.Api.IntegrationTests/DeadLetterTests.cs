@@ -201,7 +201,7 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
         var marker = Guid.NewGuid().ToString();
 
         await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes($"binary {marker} \0")));
-        await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes($"binary {marker} �")));
+        await DeliverAsync(FromSidecar(Encoding.UTF8.GetBytes($"binary {marker} \uFFFD")));
 
         Assert.Equal(2, await RowsWithBodyContainingAsync(marker));
     }
@@ -227,9 +227,9 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
         var marker = Guid.NewGuid().ToString();
 
         Assert.Equal("SUCCESS", await DeliverAsync(CloudEvent($"nul-{marker}\u0000")));
-        Assert.Equal("SUCCESS", await DeliverAsync(CloudEvent($"nul-{marker}�"))); // the same text once stored
+        Assert.Equal("SUCCESS", await DeliverAsync(CloudEvent($"nul-{marker}\uFFFD"))); // the same text once stored
 
-        var rows = await factory.WithDbContextAsync(db => db.DeadLetters.Where(d => d.EventId == $"nul-{marker}�").ToListAsync());
+        var rows = await factory.WithDbContextAsync(db => db.DeadLetters.Where(d => d.EventId == $"nul-{marker}\uFFFD").ToListAsync());
         Assert.Equal(2, rows.Count);
         Assert.All(rows, row => Assert.Equal("transaction.analysis-requested.v1", row.Topic));
     }
@@ -243,6 +243,6 @@ public sealed class DeadLetterTests(AnomalyGuardApiFactory factory) : IClassFixt
         Assert.Equal("SUCCESS", await DeliverAsync(FromSidecar(original)));
 
         var row = await factory.WithDbContextAsync(db => db.DeadLetters.SingleAsync(d => d.Body.Contains(marker)));
-        Assert.Equal($"binary {marker} � end", row.Body);
+        Assert.Equal($"binary {marker} \uFFFD end", row.Body);
     }
 }
