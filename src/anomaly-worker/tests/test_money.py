@@ -1,4 +1,4 @@
-"""Money travels as a decimal string; during the transition a JSON number is still read, and read exactly.
+"""Money travels as a decimal string, read exactly; a JSON number is rejected.
 
 The bodies are posted as raw text: a Python float, which the test client would otherwise write, would
 already have lost the digits these tests are about.
@@ -51,9 +51,8 @@ def test_contract_examples_carry_money_as_strings():
     assert all(isinstance(value, str) for value in money), money
 
 
-@pytest.mark.parametrize("literal", [f'"{LARGEST}"', LARGEST], ids=["string", "number written before the change"])
-def test_largest_amount_is_read_exactly(request_message, literal):
-    message = AnalysisRequestedV1.model_validate(loads(with_literal(request_message, set_amount, literal)))
+def test_largest_amount_is_read_exactly(request_message):
+    message = AnalysisRequestedV1.model_validate(loads(with_literal(request_message, set_amount, f'"{LARGEST}"')))
 
     assert message.transaction.amount == Decimal(LARGEST)
 
@@ -62,8 +61,8 @@ def test_largest_amount_is_read_exactly(request_message, literal):
     ("literal", "status"),
     [
         pytest.param(f'"{LARGEST}"', "SUCCESS", id="string at the largest amount"),
-        pytest.param("5400.00", "SUCCESS", id="number written before the change"),
-        pytest.param(LARGEST, "SUCCESS", id="number at the largest amount"),
+        pytest.param("5400.00", "DROP", id="number"),
+        pytest.param(LARGEST, "DROP", id="number at the largest amount"),
         pytest.param(TOO_PRECISE, "DROP", id="number with 3 decimal places beyond float precision"),
         pytest.param(f'"{TOO_PRECISE}"', "DROP", id="string with 3 decimal places"),
         pytest.param('"5.4E+3"', "DROP", id="exponent"),
@@ -87,7 +86,8 @@ def test_amount_in_a_pub_sub_message(client, request_message, literal, status):
 @pytest.mark.parametrize(
     ("literal", "status_code"),
     [
-        pytest.param("120.00", 200, id="number"),
+        pytest.param('"120.00"', 200, id="string"),
+        pytest.param("120.00", 422, id="number"),
         pytest.param(TOO_PRECISE, 422, id="number with 3 decimal places beyond float precision"),
         pytest.param('"120,00"', 422, id="decimal comma"),
         pytest.param("Infinity", 422, id="JSON constant that is not JSON"),
@@ -103,7 +103,7 @@ def test_median_in_a_preview_request(client, literal, status_code):
 
 def test_float_is_never_accepted_as_money():
     # Whatever parsed the JSON, a float has already lost digits.
-    with pytest.raises(ValidationError, match="not a binary float"):
+    with pytest.raises(ValidationError, match="plain decimal string"):
         PreviewProfile.model_validate({"medianAmount": 120.0, "averageDailyTransactions": 3.2})
 
 

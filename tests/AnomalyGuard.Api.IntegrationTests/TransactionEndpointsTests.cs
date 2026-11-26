@@ -397,6 +397,8 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
     [InlineData("\"9999999999999999.990000000000001\"")] // a number in a string is read the same way
     [InlineData("1e400")]                                // beyond any decimal
     [InlineData("1e9999999999999999999")]                // an exponent beyond a long
+    [InlineData("10e9223372036854775807")]               // the largest long: overflowed into a 500
+    [InlineData("1.5e-9223372036854775808")]             // the smallest long: was read as 0
     [InlineData("0e-400")]                               // zero, so exact, but still not a valid amount
     public async Task Amount_with_more_digits_than_a_decimal_holds_is_rejected_instead_of_rounded(string amountJson)
     {

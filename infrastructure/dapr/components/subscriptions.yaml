@@ -1,8 +1,8 @@
 # Declarative subscriptions: which topic is delivered to which app route. Scopes limit each one to
 # the app that consumes it, so the publisher of a topic does not also receive it.
-# A message whose delivery still fails after the retries of resiliency.yaml is published to the
-# dead-letter topic instead of being lost. Nothing consumes those topics; they are inspected by hand
-# (see the README).
+# A message whose delivery still fails after the retries of resiliency.yaml, or that the app rejects (DROP),
+# is published to the dead-letter topic instead of being lost. The API subscribes to both dead-letter topics
+# and records each message in the table dead_letters (see the README); nothing processes them again.
 apiVersion: dapr.io/v2alpha1
 kind: Subscription
 metadata:
@@ -26,5 +26,38 @@ spec:
   routes:
     default: /events/transaction-analyzed
   deadLetterTopic: transaction.analyzed.v1.deadletter
+scopes:
+  - anomaly-api
+---
+# The dead-letter topics themselves have no dead-letter topic: a dead letter that cannot be recorded (e.g.
+# the database is down for longer than the retries) is not moved anywhere else.
+# rawPayload: a dead letter is often a message whose envelope could not be read, and without it the sidecar
+# fails to read it again here and never calls the API (measured). With it, the sidecar hands over the
+# original bytes, wrapped in a CloudEvent of its own (data_base64); the API unwraps them.
+apiVersion: dapr.io/v2alpha1
+kind: Subscription
+metadata:
+  name: analysis-requested-dead-letters
+spec:
+  pubsubname: eventbus
+  topic: transaction.analysis-requested.v1.deadletter
+  routes:
+    default: /events/dead-letter
+  metadata:
+    rawPayload: "true"
+scopes:
+  - anomaly-api
+---
+apiVersion: dapr.io/v2alpha1
+kind: Subscription
+metadata:
+  name: transaction-analyzed-dead-letters
+spec:
+  pubsubname: eventbus
+  topic: transaction.analyzed.v1.deadletter
+  routes:
+    default: /events/dead-letter
+  metadata:
+    rawPayload: "true"
 scopes:
   - anomaly-api

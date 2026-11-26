@@ -121,8 +121,8 @@ def consumer_lag(topic: str, group: str) -> int:
             current = {}
         current[name] = value
     groups.append(current)
-    group_info = next(g for g in groups if g.get("name") == group)
-    return int(group_info.get("lag") or 0)
+    group_info = next((g for g in groups if g.get("name") == group), None)
+    return 0 if group_info is None else int(group_info.get("lag") or 0)  # no group (yet, or any more): nothing waits
 
 
 def preview() -> tuple[int, dict | None, float]:
@@ -235,6 +235,37 @@ def scenario_topic_scopes() -> None:
                and any(probe in line for line in redis("XRANGE", dead_letters, "-", "+")), 30)
 
 
+def scenario_dead_letters_are_recorded() -> None:
+    """A message rejected on either topic ends up in dead_letters: the API subscribes to both dead-letter topics."""
+    probes = {}
+    for topic in ("transaction.analysis-requested.v1", "transaction.analyzed.v1"):
+        probes[topic] = f"e2e-dead-{uuid.uuid4()}"
+        redis("XADD", topic, "*", "data", json.dumps({
+            "specversion": "1.0", "id": probes[topic], "type": "com.dapr.event.sent", "source": "e2e",
+            "topic": topic, "pubsubname": "eventbus", "datacontenttype": "application/json",
+            "data": {"unreadable": True},
+        }))
+    for topic, event_id in probes.items():
+        wait_until(f"the rejected {topic} message in dead_letters", lambda: sql(
+            f"SELECT topic FROM dead_letters WHERE event_id = '{event_id}'") == topic, 30)
+
+
+def scenario_unreadable_envelopes_are_recorded() -> None:
+    """A message whose envelope is not even JSON still ends up in dead_letters, from either topic.
+
+    Its sidecar cannot read it and moves it to the dead-letter topic; without rawPayload on the dead-letter
+    subscriptions, the API's sidecar failed to read it there too and never delivered it (measured).
+    """
+    probes = {}
+    for topic in ("transaction.analysis-requested.v1", "transaction.analyzed.v1"):
+        probes[topic] = f"e2e-broken-{uuid.uuid4()}"
+        redis("XADD", topic, "*", "data", f'{{"specversion":"1.0","id":"{probes[topic]}","data":{{oops')
+    for topic, probe in probes.items():
+        # Recorded under the topic it was published to, without an id: its identity could not be read.
+        wait_until(f"the unreadable {topic} message in dead_letters", lambda: sql(
+            f"SELECT topic || '|' || event_id FROM dead_letters WHERE body LIKE '%{probe}%'") == f"{topic}|", 90)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -303,6 +334,30 @@ def scenario_unhealthy_api_gets_no_deliveries() -> None:
                "App entered healthy status" in compose("logs", "--since", since, "anomaly-api-dapr"), 30)
 
 
+def scenario_request_survives_a_redis_crash() -> None:
+    """A request waiting in Redis survives kill -9 of Redis: the append-only file (compose.yaml).
+
+    Without it Redis came back from its last snapshot, and the request, already marked as published in
+    the outbox, was gone.
+    """
+    compose("stop", "anomaly-worker-dapr", "anomaly-worker")
+    try:
+        transaction_id = register_transaction("100.00")
+        wait_until("the request to wait in Redis", lambda: consumer_lag(
+            "transaction.analysis-requested.v1", "anomaly-worker") >= 1, 30)
+        compose("kill", "-s", "SIGKILL", "redis")
+        compose("start", "redis")
+        wait_until("Redis to answer again", lambda: redis("PING") == ["PONG"], 30)
+        try:
+            waiting = consumer_lag("transaction.analysis-requested.v1", "anomaly-worker")
+        except RuntimeError:  # the stream itself is gone and redis-cli failed
+            waiting = 0
+        assert waiting >= 1, "the waiting request was lost with the crash of Redis"
+    finally:
+        compose("start", "anomaly-worker", "anomaly-worker-dapr")
+    wait_until("the analysis after the crash", lambda: analysis_of(transaction_id), 120)
+
+
 def scenario_duplicate_result() -> None:
     transaction_id = register_transaction()
     analysis = wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
@@ -325,8 +380,11 @@ def main() -> int:
         scenario_one_trace_end_to_end,
         scenario_forged_result_is_rejected,
         scenario_topic_scopes,
+        scenario_dead_letters_are_recorded,
+        scenario_unreadable_envelopes_are_recorded,
         scenario_worker_offline,
         scenario_worker_hangs,
+        scenario_request_survives_a_redis_crash,
         scenario_duplicate_result,
         # Last: the first message after the API recovers arrives only after the 60 s processingTimeout.
         scenario_unhealthy_api_gets_no_deliveries,

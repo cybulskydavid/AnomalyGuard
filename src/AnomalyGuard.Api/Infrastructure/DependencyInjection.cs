@@ -1,6 +1,7 @@
 using AnomalyGuard.Api.Application.Abstractions.Messaging;
 using AnomalyGuard.Api.Application.Abstractions.Persistence;
 using AnomalyGuard.Api.Infrastructure.Messaging;
+using AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
@@ -50,7 +51,8 @@ public static class DependencyInjection
 
     /// <summary>
     /// Registers the transactional outbox, its background dispatcher and the publisher that talks to the
-    /// local Dapr sidecar (configuration sections "Outbox" and "Dapr").
+    /// local Dapr sidecar, the cleanups, and the recording of dead letters (configuration sections "Outbox",
+    /// "Outbox:Cleanup", "DeadLetters" and "Dapr").
     /// </summary>
     public static IServiceCollection AddMessaging(this IServiceCollection services)
     {
@@ -60,6 +62,14 @@ public static class DependencyInjection
             .ValidateOnStart();
         services.AddOptions<OutboxOptions>()
             .BindConfiguration(OutboxOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddOptions<OutboxCleanupOptions>()
+            .BindConfiguration(OutboxCleanupOptions.SectionName)
+            .ValidateDataAnnotations()
+            .ValidateOnStart();
+        services.AddOptions<DeadLetterOptions>()
+            .BindConfiguration(DeadLetterOptions.SectionName)
             .ValidateDataAnnotations()
             .ValidateOnStart();
 
@@ -73,6 +83,11 @@ public static class DependencyInjection
         services.AddScoped<IOutbox, EfOutbox>();
         services.AddScoped<OutboxPublisher>();
         services.AddHostedService<OutboxDispatcher>();
+        services.AddScoped<OutboxCleaner>();
+        services.AddHostedService<OutboxCleanup>();
+        services.AddScoped<IDeadLetterStore, DeadLetterStore>();
+        services.AddScoped<DeadLetterCleaner>();
+        services.AddHostedService<DeadLetterCleanup>();
 
         return services;
     }
@@ -89,11 +104,8 @@ public static class DependencyInjection
 
         services.AddOpenTelemetry().WithTracing(tracing => tracing
             // Incoming requests, including the deliveries from the sidecar, which carry the trace context
-            // the publisher's sidecar put into the CloudEvent. Not traced: the sidecar's health probes
-            // (/healthz, every few seconds) and its startup calls to /dapr/config and /dapr/subscribe,
-            // which the app does not have (404).
-            .AddAspNetCoreInstrumentation(options => options.Filter = context =>
-                !context.Request.Path.StartsWithSegments("/dapr") && !context.Request.Path.StartsWithSegments("/healthz"))
+            // the publisher's sidecar put into the CloudEvent; see IsTraced for what is left out.
+            .AddAspNetCoreInstrumentation(options => options.Filter = context => IsTraced(context.Request.Path))
             // Calls to the sidecar. The traceparent header lets Dapr continue the trace, and tells it that
             // the trace is sampled: Dapr follows the caller's decision.
             .AddHttpClientInstrumentation()
@@ -105,6 +117,16 @@ public static class DependencyInjection
 
         return services;
     }
+
+    /// <summary>
+    /// Whether an incoming request gets a trace. Left out, as noise around the requests that matter: the
+    /// sidecar's health probes (/healthz, every few seconds), its startup calls to /dapr/config and
+    /// /dapr/subscribe (the app has neither, 404), and the API reference with its document (/swagger,
+    /// /openapi), which would otherwise add traces every time someone opens it during the demo.
+    /// </summary>
+    internal static bool IsTraced(PathString path) =>
+        !path.StartsWithSegments("/healthz") && !path.StartsWithSegments("/dapr")
+        && !path.StartsWithSegments("/swagger") && !path.StartsWithSegments("/openapi");
 
     /// <summary>
     /// Registers the synchronous worker call through Dapr Service Invocation (configuration sections

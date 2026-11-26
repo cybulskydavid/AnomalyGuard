@@ -2,6 +2,7 @@ using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Customers;
 using AnomalyGuard.Api.Domain.Tenants;
 using AnomalyGuard.Api.Domain.Transactions;
+using AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using Microsoft.EntityFrameworkCore;
 
@@ -26,6 +27,8 @@ public sealed class AnomalyGuardDbContext(DbContextOptions<AnomalyGuardDbContext
 
     /// <summary>Technical table of the transactional outbox; not part of the domain.</summary>
     public DbSet<OutboxMessage> OutboxMessages => Set<OutboxMessage>();
+
+    public DbSet<DeadLetter> DeadLetters => Set<DeadLetter>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

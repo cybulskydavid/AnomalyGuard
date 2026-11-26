@@ -1,10 +1,9 @@
 """Exact JSON request bodies: numbers are read as Decimal, never as binary floats.
 
 Python's json module, and with it Starlette's Request.json() and FastAPI's body parsing, reads 5400.10 as
-a float. A float keeps only about 15 significant digits, so a larger amount would be rounded before any
-validation could see it. Money travels as a decimal string ("5400.00"); this parser keeps the JSON
-numbers that still arrive exact as well: messages written before the contract change (in the API's
-outbox or in Redis) carry amounts as numbers.
+a float. A float keeps only about 15 significant digits. Money travels as a decimal string ("5400.00"),
+and the contract rejects it as a number anyway; this parser keeps every other number exact too, and turns
+whatever the json module cannot parse into an error the adapters treat as an unreadable body.
 
 Both transport adapters use it through `APIRouter(route_class=ExactJsonRoute)`.
 """

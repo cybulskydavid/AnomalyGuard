@@ -2,7 +2,10 @@ using System.ComponentModel.DataAnnotations;
 
 namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 
-/// <summary>Outbox dispatcher settings; section "Outbox" of the configuration.</summary>
+/// <summary>
+/// Outbox dispatcher settings; section "Outbox" of the configuration. The cleanup has a section of its own,
+/// see <see cref="OutboxCleanupOptions"/>.
+/// </summary>
 public sealed class OutboxOptions
 {
     public const string SectionName = "Outbox";
