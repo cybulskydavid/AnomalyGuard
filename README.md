@@ -160,10 +160,11 @@ $c start postgres
 # Duplicate result: copy the latest result in Redis. The API logs "already stored" and keeps one analysis.
 $c exec redis sh -c 'redis-cli --raw XREVRANGE transaction.analyzed.v1 + - COUNT 1 | sed -n 3p | tr -d "\n" | xargs -0 redis-cli XADD transaction.analyzed.v1 "*" data'
 
-# The Redis process is killed (kill -9) while a request waits: nothing is lost (measured). Redis appends every
-# write to a file on a volume (compose.yaml), which the operating system keeps when the process dies. Without
-# it, Redis came back from its last snapshot, and the request, already marked as published in the outbox, was
-# gone. A crash of the whole host is a different case: see Design notes.
+# The Redis process is killed (kill -9) while a request waits: in the test the request survived. Redis appends
+# every write to a file on a volume (compose.yaml), which the operating system keeps when the process dies.
+# Without it, Redis came back from its last snapshot, and the request, already marked as published in the
+# outbox, was gone. With everysec there is still a window of about 2 s in which a killed process can lose
+# what it has acknowledged: see Design notes.
 $c stop anomaly-worker-dapr anomaly-worker
 # ...POST a transaction...
 $c kill -s SIGKILL redis && $c start redis
@@ -199,14 +200,14 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - **Scoring.** `rules-v0` counts how many of four rules fire; two or more mean an anomaly. The score is a count, not a probability.
 - **Topic scopes.** Through the `eventbus` component each app may publish only its own topic: the API the requests, the worker the results (`publishingScopes` and `subscriptionScopes` in `pubsub.yaml`). The sidecar refuses anything else with 403; e.g. the `anomaly-api` sidecar rejects a publish to `transaction.analyzed.v1`. That is all the scopes enforce: code that reaches Redis without the sidecar is not stopped by them. A subscriber's sidecar publishes rejected messages to the dead-letter topic itself, so that topic belongs to the subscriber's scope too: left out, the rejected message was redelivered over and over instead of being moved.
 - **App health check.** The API's sidecar probes `/healthz` every 3 s, and the API checks its database there. After 2 failures in a row Dapr stops delivering messages to the API until a probe succeeds again, so results wait in Redis while the database is down. Measured with the database down for over a minute: with the check, the result was stored once the database was back; without it, it went to the dead-letter topic after the minute of retries. The cost, also measured: the first message after the API recovers is delayed by the `processingTimeout` (60 s), the ones after it are not. Once, a message right after the API's sidecar had started was delayed the same way; it did not recur in later tries. The worker has no health check: nothing it depends on can be down without it, and the same delay would follow every pause of the worker.
-- **Broker durability.** Once the outbox has handed a message to Dapr, keeping it is the broker's job. Redis appends every write to a file on a volume. Measured: a killed Redis process lost nothing, and neither did a new container; without the file, `kill -9` rolled Redis back to its last snapshot. The file is flushed to disk only every second (`appendfsync everysec`), so a crash of the host or a power cut can still lose about the last second of writes; `appendfsync always` would close that at a cost in throughput. The sidecars restart by themselves (`restart: unless-stopped`): one that starts while Redis is down exits with a fatal error.
+- **Broker durability.** Once the outbox has handed a message to Dapr, keeping it is the broker's job. Redis appends every write to a file on a volume. Measured: in the test, a request waiting in Redis survived a killed Redis process, and a new container; without the file, `kill -9` rolled Redis back to its last snapshot. That is no guarantee: with `appendfsync everysec`, while a flush to disk is still running Redis may hold new writes in its own memory for up to about 2 s and acknowledge them meanwhile, so a killed process can lose them, a request the outbox has already marked as sent among them, and more readily on a slow disk. A crash of the host or a power cut can lose about the last second as well. `appendfsync always` closes both at a cost in throughput; this demo keeps `everysec`. Redis Streams are not trimmed either: a message stays in its stream after it is acknowledged, also after its dead letter is deleted from `dead_letters`, until the stream is trimmed by hand (`XTRIM`) or the volume is removed. The sidecars restart by themselves (`restart: unless-stopped`): one that starts while Redis is down exits with a fatal error.
 - **Calls from the sidecar.** The API's event endpoint is reachable on the API's port like any other, so anyone could post a forged result there. Each sidecar sends a shared token (`APP_API_TOKEN` in `compose.yaml`) in the `dapr-api-token` header with every call to its app, and the apps reject calls without it (401). Dapr only sends the token; checking it is the app's job. The public endpoints need no token.
 
 ## Known limitations
 
 - The outbox publishes at least once: if the API dies between publishing and marking a message as sent, it is sent again (harmless, consumers are idempotent). There is no ordering guarantee.
 - The tenant comes from a plain header, and the public endpoints have no authentication. Not secure; demo only.
-- Retries stop after about a minute. Dead letters are recorded, but nothing processes them again, and they are deleted after 30 days.
+- Retries stop after about a minute. Dead letters are recorded, but nothing processes them again, and they are deleted from `dead_letters` after 30 days. Redis Streams keep their messages, the dead-letter streams included, until trimmed by hand: the broker has no retention of its own here.
 - A transaction arriving late does not update contexts already stored.
 - **One currency per account is assumed.** Profile statistics have no currency, so an account paying in several currencies would be compared with a mixed baseline. Amounts are not converted; normalising them (e.g. to USD) or keeping statistics per currency is left for later.
 
