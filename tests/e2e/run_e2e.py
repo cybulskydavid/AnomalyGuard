@@ -340,6 +340,78 @@ def scenario_worker_offline() -> None:
     wait_until("the preview to work again", lambda: preview()[0] == 200, 60)
 
 
+# A worker that fails every other call with 503, starting with the first: after a call it answered,
+# the next one fails. Not by time: the circuit breaker's half-open test after a pause must be able to
+# succeed, or the breaker would never close again.
+FLAKY_WORKER = """
+import http.server
+answer = open('/contracts/analysis-preview.response.json', 'rb').read()
+calls = 0
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        global calls
+        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        status = 503 if calls % 2 == 0 else 200
+        calls += 1
+        print(status, flush=True)
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(answer) if status == 200 else 0))
+        self.end_headers()
+        if status == 200:
+            self.wfile.write(answer)
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(('0.0.0.0', 8001), Handler).serve_forever()
+"""
+
+
+def scenario_preview_retries_a_transient_failure() -> None:
+    """A preview that the worker fails once with 503 succeeds: the API's sidecar retries it (worker-invocation.yaml).
+
+    Dapr retries a call after a 5xx only if it knows the length of the request body; a body sent without
+    Content-Length it treats as a stream and passes the 503 on (measured with Dapr 1.19.1). The worker's
+    sidecar is replaced for this scenario by one with the same app id, in front of a flaky worker.
+    """
+    worker = compose("ps", "-q", "anomaly-worker").strip()
+    image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", worker],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    suffix = uuid.uuid4().hex[:8]
+    flaky, sidecar = f"e2e-flaky-worker-{suffix}", f"e2e-flaky-worker-dapr-{suffix}"
+    compose("stop", "anomaly-worker-dapr")
+    try:
+        # In the worker's network namespace, like its own sidecar, so the API's sidecar finds it at the same
+        # address; the flaky worker listens on 8001, since the real one keeps 8000.
+        subprocess.run(["docker", "run", "-d", "--name", flaky, "--network", f"container:{worker}",
+                        "-v", f"{CONTRACTS}:/contracts:ro", image, "python", "-c", FLAKY_WORKER],
+                       capture_output=True, check=True)
+        subprocess.run([
+            "docker", "run", "-d", "--name", sidecar, "--network", f"container:{worker}",
+            "-e", f"DAPR_TRUST_ANCHORS={(ROOT / 'infrastructure/dapr/certs/ca.crt').read_text()}",
+            "-v", f"{ROOT / 'infrastructure/dapr/config'}:/config:ro",
+            "daprio/daprd:1.19.1", "./daprd", "--app-id", "anomaly-worker", "--app-port", "8001",
+            "--dapr-http-port", "3500", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/worker.yaml",
+        ], capture_output=True, check=True)
+
+        def attempts() -> list[str]:
+            return subprocess.run(["docker", "logs", flaky], capture_output=True, text=True, check=True).stdout.split()
+
+        # Calls fail while the sidecars are switched and open the circuit breaker; a success closes it again.
+        # The flaky worker answers every other call, so this passes without a retry too. Its last call was
+        # then answered, so the next one fails: each preview below starts with a 503.
+        wait_until("a preview answered through the flaky worker", lambda: preview()[0] == 200 and attempts(), 60)
+        for _ in range(3):
+            before = len(attempts())
+            status, _, _ = preview()
+            seen = attempts()[before:]
+            assert status == 200 and seen == ["503", "200"], (
+                f"a preview the worker failed once answered {status}; the worker saw {seen}, a retry would be 503 then 200")
+    finally:
+        subprocess.run(["docker", "rm", "-f", flaky, sidecar], capture_output=True)
+        compose("start", "anomaly-worker-dapr")
+    wait_until("the preview through the worker's own sidecar again", lambda: preview()[0] == 200, 60)
+
+
 def scenario_worker_hangs() -> None:
     """The API's sidecar ends calls to a hung worker itself (worker-invocation.yaml), then stops trying.
 
@@ -433,6 +505,7 @@ def main() -> int:
         scenario_only_the_api_may_invoke_the_worker,
         scenario_unreadable_envelopes_are_recorded,
         scenario_worker_offline,
+        scenario_preview_retries_a_transient_failure,
         scenario_worker_hangs,
         scenario_request_survives_a_redis_crash,
         scenario_duplicate_result,

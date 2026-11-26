@@ -24,9 +24,13 @@ public sealed class DaprAnalysisPreviewClientTests
 
         public string? Body { get; private set; }
 
+        /// <summary>As sent; read before the body, since reading it buffers the content and makes its length known.</summary>
+        public long? ContentLength { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             Request = request;
+            ContentLength = request.Content?.Headers.ContentLength;
             Body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             return await respond(request, cancellationToken);
         }
@@ -54,6 +58,19 @@ public sealed class DaprAnalysisPreviewClientTests
         Assert.True(response.IsAnomaly);
         Assert.Equal(4.0, response.Score);
         Assert.Equal(4, response.Reasons.Count);
+    }
+
+    [Fact]
+    public async Task Request_is_sent_with_its_length_so_that_the_sidecar_can_retry_it()
+    {
+        // Without Content-Length (chunked), Dapr 1.19 treats the body as a stream and does not retry the call
+        // after a 5xx from the worker (worker-invocation.yaml), though the policy says it should.
+        var sidecar = Answering(HttpStatusCode.OK, File.ReadAllText("contracts/analysis-preview.response.json"));
+
+        await ClientFor(sidecar).PreviewAsync(ContractRequest(), CancellationToken.None);
+
+        Assert.Equal(Encoding.UTF8.GetByteCount(sidecar.Body!), sidecar.ContentLength);
+        Assert.Equal("application/json", sidecar.Request!.Content!.Headers.ContentType!.MediaType);
     }
 
     [Fact]
