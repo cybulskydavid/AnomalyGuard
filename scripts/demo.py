@@ -152,8 +152,13 @@ def api_sidecar_invokes_worker(method: str) -> tuple[int, str]:
                              f"http://localhost:3500/v1.0/invoke/anomaly-worker/method/{method}"],
                             capture_output=True, text=True, check=True).stdout
     body, _, status = output.rpartition("\n")
-    reason = (body.split("desc = ", 1)[1].split(":", 1)[0] if "desc = " in body
-              else "circuit breaker is open" if "circuit breaker is open" in body else "")
+    try:
+        message = json.loads(body).get("message", "")  # Dapr's error: {"errorCode": ..., "message": ...}
+    except (json.JSONDecodeError, AttributeError):
+        message = body
+    # The gRPC status the worker's sidecar answered with: "rpc error: code = PermissionDenied desc = <reason>".
+    reason = (message.split("desc = ", 1)[1] if "desc = " in message
+              else "circuit breaker is open" if "circuit breaker is open" in message else "")
     return int(status), reason
 
 

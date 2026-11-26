@@ -45,15 +45,17 @@ def compose(*args: str) -> str:
 def wait_until(description: str, condition, timeout_seconds: float):
     """Polls `condition` until it returns something truthy, which is returned; fails after the timeout."""
     deadline = time.monotonic() + timeout_seconds
+    last_error = None
     while True:
         try:
             value = condition()
-        except (urllib.error.URLError, ConnectionError, RuntimeError):
-            value = None  # e.g. the API is not up yet
+        except (urllib.error.URLError, ConnectionError, RuntimeError, subprocess.CalledProcessError) as error:
+            value, last_error = None, error  # e.g. the API is not up yet, or a container not yet started
         if value:
             return value
         if time.monotonic() > deadline:
-            raise AssertionError(f"timed out after {timeout_seconds:.0f} s waiting for {description}")
+            raise AssertionError(f"timed out after {timeout_seconds:.0f} s waiting for {description}"
+                                 + (f" (last error: {last_error})" if last_error else ""))
         time.sleep(0.5)
 
 
@@ -270,7 +272,8 @@ def invoke_worker_from(container: str, method: str) -> int:
     )
     result = subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", image, "python", "-c", code],
                             capture_output=True, text=True, check=True)
-    return int(result.stdout.strip())
+    output = result.stdout.strip()
+    return int(output) if output.isdigit() else 0  # no answer at all: as if the sidecar were not up
 
 
 def scenario_only_the_api_may_invoke_the_worker() -> None:
@@ -422,7 +425,8 @@ def scenario_worker_hangs() -> None:
     compose("pause", "anomaly-worker")
     try:
         status, _, seconds = preview()
-        assert status == 503 and seconds < 2.8, (
+        # About 2.2 s: two attempts of 1 s and the 200 ms between them. Below 1.8 s the timeout was not retried.
+        assert status == 503 and 1.8 < seconds < 2.8, (
             f"preview of a hung worker answered {status} after {seconds:.1f} s; the sidecar's policy should end it at about 2.2 s")
         for _ in range(3):  # three failures in a row open the circuit breaker
             preview()
@@ -512,11 +516,14 @@ def main() -> int:
         # Last: the first message after the API recovers arrives only after the 60 s processingTimeout.
         scenario_unhealthy_api_gets_no_deliveries,
     ]
-    failed = False
+    failed = stack_started = False
     try:
         print("Starting the stack (project anomaly-guard-e2e, API on port 5262)...", flush=True)
         # The certificate authority of the sidecars (mTLS); does nothing when it already exists.
-        subprocess.run([sys.executable, str(ROOT / "scripts" / "dapr_certs.py")], check=True, capture_output=True)
+        certs = subprocess.run([sys.executable, str(ROOT / "scripts" / "dapr_certs.py")], capture_output=True, text=True)
+        if certs.returncode != 0:
+            raise RuntimeError(f"scripts/dapr_certs.py failed: {certs.stdout}{certs.stderr}".strip())
+        stack_started = True
         compose("up", "-d", "--build")
         wait_until("the API", lambda: request("GET", f"/transactions/{uuid.uuid4()}")[0] == 404, 180)
 
@@ -528,16 +535,27 @@ def main() -> int:
             except AssertionError as error:
                 failed = True
                 print(f"FAIL {scenario.__name__}: {error}", flush=True)
+            except Exception as error:  # e.g. a docker command that failed; the other scenarios still run
+                failed = True
+                print(f"FAIL {scenario.__name__}: {type(error).__name__}: {error}", flush=True)
     except Exception as error:  # the stack did not come up
         failed = True
         print(f"ERROR {error}", flush=True)
     finally:
-        if failed:
-            print(compose("logs", "--tail", "40"), flush=True)
-        if keep:
+        # Nothing to show or remove when the stack was never started, e.g. without the certificates
+        # (Compose cannot even read its file then). Each may still fail on its own.
+        try:
+            if failed and stack_started:
+                print(compose("logs", "--tail", "40"), flush=True)
+        except RuntimeError as error:
+            print(f"No logs: {error}", flush=True)
+        if stack_started and keep:
             print("Stack left running; remove it with: docker compose -p anomaly-guard-e2e down -v")
-        else:
-            compose("down", "-v", "--remove-orphans")
+        elif stack_started:
+            try:
+                compose("down", "-v", "--remove-orphans")
+            except RuntimeError as error:
+                print(f"Not removed: {error}", flush=True)
 
     return 1 if failed else 0
 
