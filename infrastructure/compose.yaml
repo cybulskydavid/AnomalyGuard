@@ -71,7 +71,7 @@ services:
   # the same delay would follow every pause of the worker.
   anomaly-api-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/config.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-probe-timeout", "2500", "--app-health-threshold", "2"]
+    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/api.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-probe-timeout", "2500", "--app-health-threshold", "2"]
     network_mode: "service:anomaly-api"
 
   anomaly-worker:
@@ -88,7 +88,7 @@ services:
 
   anomaly-worker-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/config.yaml"]
+    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/worker.yaml"]
     network_mode: "service:anomaly-worker"
 
   # Broker behind the Dapr "eventbus" component; the apps never talk to it directly.
@@ -123,7 +123,7 @@ services:
     restart: unless-stopped
 
   # Trace backend (in memory: traces are gone after a restart). Receives OTLP on 4318 from the sidecars
-  # (dapr/config/config.yaml) and from the apps (OTEL_* variables above); UI on http://localhost:16686.
+  # (dapr/config/api.yaml and worker.yaml) and from the apps (OTEL_* variables above); UI on http://localhost:16686.
   jaeger:
     image: jaegertracing/jaeger:2.22.0
     ports:

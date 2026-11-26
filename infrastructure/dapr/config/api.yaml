@@ -1,0 +1,19 @@
+# Runtime configuration of the API's sidecar (daprd --config). The worker's sidecar has its own, worker.yaml.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: anomaly-api
+spec:
+  # Spans to Jaeger over OTLP, the trace context passed on; see worker.yaml. Same block there: a sidecar
+  # reads one configuration.
+  tracing:
+    samplingRate: "1"  # every trace, for the demo; the default keeps 1 in 10,000
+    otel:
+      endpointAddress: "jaeger:4318"
+      isSecure: false
+      protocol: http
+  # Service Invocation: nothing may call the API. The API only calls the worker; the sidecar delivers
+  # messages to it through Pub/Sub, which the access control does not cover.
+  accessControl:
+    defaultAction: deny
+    trustDomain: "public"

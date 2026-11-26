@@ -274,7 +274,7 @@ def invoke_worker_from(container: str, method: str) -> int:
 
 
 def scenario_only_the_api_may_invoke_the_worker() -> None:
-    """mTLS and access control (dapr/config/config.yaml): the worker answers the API, and only for the preview.
+    """mTLS and access control (dapr/config/worker.yaml): the worker answers the API, and only for the preview.
 
     A sidecar with a valid certificate but another app id is refused, and so is the API's sidecar for any
     other method of the worker. Without the access control both calls would reach the worker.
