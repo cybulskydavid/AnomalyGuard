@@ -92,10 +92,13 @@ internal sealed partial class MoneyJsonConverter : JsonConverter<decimal>
                 NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var exponent))
             return false; // an exponent this large is far beyond any decimal
 
-        exponent += allDigits.Length - digits.Length - fraction.Length;
+        // Int128: an exponent near the limits of a long, plus the padding zeros, would overflow a long, and the
+        // wrapped value passed both checks below (10e9223372036854775807 then failed decimal.Parse with an
+        // OverflowException, a 500 instead of a 400).
+        var adjusted = (Int128)exponent + allDigits.Length - digits.Length - fraction.Length;
 
         // Positive exponent: the trailing zeros are part of the integer. Negative: the decimal places.
-        return digits.Length + Math.Max(exponent, 0) <= MaxDigits && -exponent <= MaxDigits;
+        return digits.Length + Int128.Max(adjusted, 0) <= MaxDigits && -adjusted <= MaxDigits;
     }
 
     // The JSON number grammar, also allowing leading zeros, which a string may carry and which are exact.

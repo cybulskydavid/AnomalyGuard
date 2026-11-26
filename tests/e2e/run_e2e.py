@@ -299,6 +299,22 @@ def scenario_only_the_api_may_invoke_the_worker() -> None:
         subprocess.run(["docker", "rm", "-f", intruder], capture_output=True)
 
 
+def scenario_unreadable_envelopes_are_recorded() -> None:
+    """A message whose envelope is not even JSON still ends up in dead_letters, from either topic.
+
+    Its sidecar cannot read it and moves it to the dead-letter topic; without rawPayload on the dead-letter
+    subscriptions, the API's sidecar failed to read it there too and never delivered it (measured).
+    """
+    probes = {}
+    for topic in ("transaction.analysis-requested.v1", "transaction.analyzed.v1"):
+        probes[topic] = f"e2e-broken-{uuid.uuid4()}"
+        redis("XADD", topic, "*", "data", f'{{"specversion":"1.0","id":"{probes[topic]}","data":{{oops')
+    for topic, probe in probes.items():
+        # Recorded under the topic it was published to, without an id: its identity could not be read.
+        wait_until(f"the unreadable {topic} message in dead_letters", lambda: sql(
+            f"SELECT topic || '|' || event_id FROM dead_letters WHERE body LIKE '%{probe}%'") == f"{topic}|", 90)
+
+
 def scenario_worker_offline() -> None:
     """The same outage seen by both paths: the synchronous preview fails at once, the request waits."""
     compose("stop", "anomaly-worker-dapr", "anomaly-worker")
@@ -415,6 +431,7 @@ def main() -> int:
         scenario_topic_scopes,
         scenario_dead_letters_are_recorded,
         scenario_only_the_api_may_invoke_the_worker,
+        scenario_unreadable_envelopes_are_recorded,
         scenario_worker_offline,
         scenario_worker_hangs,
         scenario_request_survives_a_redis_crash,

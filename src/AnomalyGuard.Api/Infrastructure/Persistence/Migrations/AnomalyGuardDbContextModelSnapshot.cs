@@ -418,6 +418,9 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_dead_letters_key");
 
+                    b.HasIndex("ReceivedAt")
+                        .HasDatabaseName("ix_dead_letters_received_at");
+
                     b.ToTable("dead_letters", (string)null);
                 });
 
@@ -470,6 +473,10 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                     b.HasIndex("NextAttemptAt")
                         .HasDatabaseName("ix_outbox_messages_unpublished")
                         .HasFilter("published_at IS NULL");
+
+                    b.HasIndex("PublishedAt")
+                        .HasDatabaseName("ix_outbox_messages_published")
+                        .HasFilter("published_at IS NOT NULL");
 
                     b.ToTable("outbox_messages", (string)null);
                 });

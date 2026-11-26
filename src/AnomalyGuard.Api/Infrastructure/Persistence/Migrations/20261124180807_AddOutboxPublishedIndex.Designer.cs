@@ -13,8 +13,8 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
 {
     [DbContext(typeof(AnomalyGuardDbContext))]
-    [Migration("20261119214842_DeadLetterIdentity")]
-    partial class DeadLetterIdentity
+    [Migration("20261124180807_AddOutboxPublishedIndex")]
+    partial class AddOutboxPublishedIndex
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -421,6 +421,9 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                         .IsUnique()
                         .HasDatabaseName("ix_dead_letters_key");
 
+                    b.HasIndex("ReceivedAt")
+                        .HasDatabaseName("ix_dead_letters_received_at");
+
                     b.ToTable("dead_letters", (string)null);
                 });
 
@@ -473,6 +476,10 @@ namespace AnomalyGuard.Api.Infrastructure.Persistence.Migrations
                     b.HasIndex("NextAttemptAt")
                         .HasDatabaseName("ix_outbox_messages_unpublished")
                         .HasFilter("published_at IS NULL");
+
+                    b.HasIndex("PublishedAt")
+                        .HasDatabaseName("ix_outbox_messages_published")
+                        .HasFilter("published_at IS NOT NULL");
 
                     b.ToTable("outbox_messages", (string)null);
                 });

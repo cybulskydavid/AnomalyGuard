@@ -31,6 +31,9 @@ scopes:
 ---
 # The dead-letter topics themselves have no dead-letter topic: a dead letter that cannot be recorded (e.g.
 # the database is down for longer than the retries) is not moved anywhere else.
+# rawPayload: a dead letter is often a message whose envelope could not be read, and without it the sidecar
+# fails to read it again here and never calls the API (measured). With it, the sidecar hands over the
+# original bytes, wrapped in a CloudEvent of its own (data_base64); the API unwraps them.
 apiVersion: dapr.io/v2alpha1
 kind: Subscription
 metadata:
@@ -40,6 +43,8 @@ spec:
   topic: transaction.analysis-requested.v1.deadletter
   routes:
     default: /events/dead-letter
+  metadata:
+    rawPayload: "true"
 scopes:
   - anomaly-api
 ---
@@ -52,5 +57,7 @@ spec:
   topic: transaction.analyzed.v1.deadletter
   routes:
     default: /events/dead-letter
+  metadata:
+    rawPayload: "true"
 scopes:
   - anomaly-api

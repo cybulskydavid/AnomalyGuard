@@ -5,6 +5,7 @@ using AnomalyGuard.Api.Domain.Accounts;
 using AnomalyGuard.Api.Domain.Customers;
 using AnomalyGuard.Api.Domain.Tenants;
 using AnomalyGuard.Api.Infrastructure.Messaging;
+using AnomalyGuard.Api.Infrastructure.Messaging.DeadLetters;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Infrastructure.Serialization;
@@ -59,6 +60,8 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
         builder.UseEnvironment("Development");
         builder.UseSetting("ConnectionStrings:AnomalyGuard", _postgres.GetConnectionString());
         builder.UseSetting("Outbox:DispatcherEnabled", "false");
+        builder.UseSetting("Outbox:Cleanup:Enabled", "false");
+        builder.UseSetting("DeadLetters:CleanupEnabled", "false");
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<IMessagePublisher>(Publisher);
@@ -101,10 +104,17 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
     }
 
     /// <summary>Runs the outbox cleanup once, as the background service would.</summary>
-    public async Task<int> CleanUpOutboxAsync()
+    public async Task<int> CleanUpOutboxAsync(int batchSize = 1000)
     {
         await using var scope = Services.CreateAsyncScope();
-        return await scope.ServiceProvider.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(CancellationToken.None);
+        return await scope.ServiceProvider.GetRequiredService<OutboxCleaner>().DeleteExpiredAsync(batchSize, CancellationToken.None);
+    }
+
+    /// <summary>Runs the dead letter cleanup once, as the background service would.</summary>
+    public async Task<int> CleanUpDeadLettersAsync(int batchSize = 1000)
+    {
+        await using var scope = Services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<DeadLetterCleaner>().DeleteExpiredAsync(batchSize, CancellationToken.None);
     }
 
     /// <summary>A fresh tenant + customer + account, so tests do not share history.</summary>
