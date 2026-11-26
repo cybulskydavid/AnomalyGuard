@@ -1,0 +1,32 @@
+# Runtime configuration of the worker's sidecar (daprd --config). The API's sidecar has its own, api.yaml:
+# Dapr checks the access control on the receiving side, so a rule here applies only to calls to the worker.
+apiVersion: dapr.io/v1alpha1
+kind: Configuration
+metadata:
+  name: anomaly-worker
+spec:
+  # Each sidecar sends its spans to Jaeger over OTLP and passes the W3C trace context (traceparent) on: in a
+  # header for Service Invocation, in the CloudEvent for Pub/Sub. The apps' own spans join the same traces
+  # only if the apps are instrumented too. Same block in api.yaml: a sidecar reads one configuration.
+  tracing:
+    samplingRate: "1"  # every trace, for the demo; the default keeps 1 in 10,000
+    otel:
+      endpointAddress: "jaeger:4318"
+      isSecure: false
+      protocol: http
+  # Service Invocation: who may call the worker, checked on the identity in the caller's mTLS certificate
+  # (spiffe://public/ns/default/<app id>). Everything is refused unless allowed: the API, for the preview only.
+  # LIMIT: in self-hosted mode Sentry signs a certificate for whoever asks, so a process that can reach
+  # Sentry could claim the app id anomaly-api. On Kubernetes, Sentry checks the pod's service account.
+  accessControl:
+    defaultAction: deny
+    trustDomain: "public"
+    policies:
+      - appId: anomaly-api
+        defaultAction: deny
+        trustDomain: "public"
+        namespace: "default"
+        operations:
+          - name: /analyze/preview
+            httpVerb: ["POST"]
+            action: allow

@@ -32,6 +32,9 @@ TENANT = "33333333-3333-4333-8333-333333333333"   # demo tenant A, seeded at sta
 ACCOUNT = "55555555-5555-4555-8555-555555555555"  # its account, which has a behavioral profile
 
 
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+
+
 def compose(*args: str) -> str:
     result = subprocess.run([*COMPOSE, *args], capture_output=True, text=True)
     if result.returncode != 0:
@@ -42,15 +45,17 @@ def compose(*args: str) -> str:
 def wait_until(description: str, condition, timeout_seconds: float):
     """Polls `condition` until it returns something truthy, which is returned; fails after the timeout."""
     deadline = time.monotonic() + timeout_seconds
+    last_error = None
     while True:
         try:
             value = condition()
-        except (urllib.error.URLError, ConnectionError, RuntimeError):
-            value = None  # e.g. the API is not up yet
+        except (urllib.error.URLError, ConnectionError, RuntimeError, subprocess.CalledProcessError) as error:
+            value, last_error = None, error  # e.g. the API is not up yet, or a container not yet started
         if value:
             return value
         if time.monotonic() > deadline:
-            raise AssertionError(f"timed out after {timeout_seconds:.0f} s waiting for {description}")
+            raise AssertionError(f"timed out after {timeout_seconds:.0f} s waiting for {description}"
+                                 + (f" (last error: {last_error})" if last_error else ""))
         time.sleep(0.5)
 
 
@@ -250,6 +255,53 @@ def scenario_dead_letters_are_recorded() -> None:
             f"SELECT topic FROM dead_letters WHERE event_id = '{event_id}'") == topic, 30)
 
 
+def invoke_worker_from(container: str, method: str) -> int:
+    """Status of a Service Invocation of the worker through the sidecar in <container>'s network namespace.
+
+    The caller runs in the worker's own image, which has Python; nothing else needs to be pulled.
+    """
+    image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", compose("ps", "-q", "anomaly-worker").strip()],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    code = (
+        "import urllib.request, urllib.error\n"
+        f"r = urllib.request.Request('http://localhost:3500/v1.0/invoke/anomaly-worker/method/{method}', data=b'{{}}', "
+        "method='POST', headers={'Content-Type': 'application/json'})\n"
+        "try: print(urllib.request.urlopen(r, timeout=20).status)\n"
+        "except urllib.error.HTTPError as e: print(e.code)\n"
+        "except Exception: print(0)"  # the sidecar is not up yet
+    )
+    result = subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", image, "python", "-c", code],
+                            capture_output=True, text=True, check=True)
+    output = result.stdout.strip()
+    return int(output) if output.isdigit() else 0  # no answer at all: as if the sidecar were not up
+
+
+def scenario_only_the_api_may_invoke_the_worker() -> None:
+    """mTLS and access control (dapr/config/worker.yaml): the worker answers the API, and only for the preview.
+
+    A sidecar with a valid certificate but another app id is refused, and so is the API's sidecar for any
+    other method of the worker. Without the access control both calls would reach the worker.
+    """
+    api = compose("ps", "-q", "anomaly-api").strip()
+    status = invoke_worker_from(api, "events/analysis-requested")
+    assert status == 403, f"the API's sidecar invoked the worker's event endpoint ({status}); only the preview is allowed"
+
+    intruder = f"e2e-intruder-{uuid.uuid4().hex[:8]}"
+    subprocess.run([
+        "docker", "run", "-d", "--name", intruder, "--network", "anomaly-guard-e2e_default",
+        "-e", f"DAPR_TRUST_ANCHORS={(ROOT / 'infrastructure/dapr/certs/ca.crt').read_text()}",
+        "daprio/daprd:1.19.1", "./daprd", "--app-id", "intruder", "--dapr-http-port", "3500",
+        "--enable-mtls", "--sentry-address", "sentry:50001",
+    ], capture_output=True, check=True)
+    try:
+        # The sidecar first fetches its certificate from Sentry; until then the call fails differently.
+        status = wait_until("the intruder's sidecar to be refused by the worker's",
+                            lambda: (code := invoke_worker_from(intruder, "analyze/preview")) in (403, 200) and code, 60)
+        assert status == 403, f"a sidecar with another app id invoked the worker ({status})"
+    finally:
+        subprocess.run(["docker", "rm", "-f", intruder], capture_output=True)
+
+
 def scenario_unreadable_envelopes_are_recorded() -> None:
     """A message whose envelope is not even JSON still ends up in dead_letters, from either topic.
 
@@ -291,6 +343,78 @@ def scenario_worker_offline() -> None:
     wait_until("the preview to work again", lambda: preview()[0] == 200, 60)
 
 
+# A worker that fails every other call with 503, starting with the first: after a call it answered,
+# the next one fails. Not by time: the circuit breaker's half-open test after a pause must be able to
+# succeed, or the breaker would never close again.
+FLAKY_WORKER = """
+import http.server
+answer = open('/contracts/analysis-preview.response.json', 'rb').read()
+calls = 0
+class Handler(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        global calls
+        self.rfile.read(int(self.headers.get('Content-Length') or 0))
+        status = 503 if calls % 2 == 0 else 200
+        calls += 1
+        print(status, flush=True)
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(answer) if status == 200 else 0))
+        self.end_headers()
+        if status == 200:
+            self.wfile.write(answer)
+    def log_message(self, *args):
+        pass
+http.server.HTTPServer(('0.0.0.0', 8001), Handler).serve_forever()
+"""
+
+
+def scenario_preview_retries_a_transient_failure() -> None:
+    """A preview that the worker fails once with 503 succeeds: the API's sidecar retries it (worker-invocation.yaml).
+
+    Dapr retries a call after a 5xx only if it knows the length of the request body; a body sent without
+    Content-Length it treats as a stream and passes the 503 on (measured with Dapr 1.19.1). The worker's
+    sidecar is replaced for this scenario by one with the same app id, in front of a flaky worker.
+    """
+    worker = compose("ps", "-q", "anomaly-worker").strip()
+    image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", worker],
+                           capture_output=True, text=True, check=True).stdout.strip()
+    suffix = uuid.uuid4().hex[:8]
+    flaky, sidecar = f"e2e-flaky-worker-{suffix}", f"e2e-flaky-worker-dapr-{suffix}"
+    compose("stop", "anomaly-worker-dapr")
+    try:
+        # In the worker's network namespace, like its own sidecar, so the API's sidecar finds it at the same
+        # address; the flaky worker listens on 8001, since the real one keeps 8000.
+        subprocess.run(["docker", "run", "-d", "--name", flaky, "--network", f"container:{worker}",
+                        "-v", f"{CONTRACTS}:/contracts:ro", image, "python", "-c", FLAKY_WORKER],
+                       capture_output=True, check=True)
+        subprocess.run([
+            "docker", "run", "-d", "--name", sidecar, "--network", f"container:{worker}",
+            "-e", f"DAPR_TRUST_ANCHORS={(ROOT / 'infrastructure/dapr/certs/ca.crt').read_text()}",
+            "-v", f"{ROOT / 'infrastructure/dapr/config'}:/config:ro",
+            "daprio/daprd:1.19.1", "./daprd", "--app-id", "anomaly-worker", "--app-port", "8001",
+            "--dapr-http-port", "3500", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/worker.yaml",
+        ], capture_output=True, check=True)
+
+        def attempts() -> list[str]:
+            return subprocess.run(["docker", "logs", flaky], capture_output=True, text=True, check=True).stdout.split()
+
+        # Calls fail while the sidecars are switched and open the circuit breaker; a success closes it again.
+        # The flaky worker answers every other call, so this passes without a retry too. Its last call was
+        # then answered, so the next one fails: each preview below starts with a 503.
+        wait_until("a preview answered through the flaky worker", lambda: preview()[0] == 200 and attempts(), 60)
+        for _ in range(3):
+            before = len(attempts())
+            status, _, _ = preview()
+            seen = attempts()[before:]
+            assert status == 200 and seen == ["503", "200"], (
+                f"a preview the worker failed once answered {status}; the worker saw {seen}, a retry would be 503 then 200")
+    finally:
+        subprocess.run(["docker", "rm", "-f", flaky, sidecar], capture_output=True)
+        compose("start", "anomaly-worker-dapr")
+    wait_until("the preview through the worker's own sidecar again", lambda: preview()[0] == 200, 60)
+
+
 def scenario_worker_hangs() -> None:
     """The API's sidecar ends calls to a hung worker itself (worker-invocation.yaml), then stops trying.
 
@@ -301,7 +425,8 @@ def scenario_worker_hangs() -> None:
     compose("pause", "anomaly-worker")
     try:
         status, _, seconds = preview()
-        assert status == 503 and seconds < 2.8, (
+        # About 2.2 s: two attempts of 1 s and the 200 ms between them. Below 1.8 s the timeout was not retried.
+        assert status == 503 and 1.8 < seconds < 2.8, (
             f"preview of a hung worker answered {status} after {seconds:.1f} s; the sidecar's policy should end it at about 2.2 s")
         for _ in range(3):  # three failures in a row open the circuit breaker
             preview()
@@ -381,17 +506,24 @@ def main() -> int:
         scenario_forged_result_is_rejected,
         scenario_topic_scopes,
         scenario_dead_letters_are_recorded,
+        scenario_only_the_api_may_invoke_the_worker,
         scenario_unreadable_envelopes_are_recorded,
         scenario_worker_offline,
+        scenario_preview_retries_a_transient_failure,
         scenario_worker_hangs,
         scenario_request_survives_a_redis_crash,
         scenario_duplicate_result,
         # Last: the first message after the API recovers arrives only after the 60 s processingTimeout.
         scenario_unhealthy_api_gets_no_deliveries,
     ]
-    failed = False
+    failed = stack_started = False
     try:
         print("Starting the stack (project anomaly-guard-e2e, API on port 5262)...", flush=True)
+        # The certificate authority of the sidecars (mTLS); does nothing when it already exists.
+        certs = subprocess.run([sys.executable, str(ROOT / "scripts" / "dapr_certs.py")], capture_output=True, text=True)
+        if certs.returncode != 0:
+            raise RuntimeError(f"scripts/dapr_certs.py failed: {certs.stdout}{certs.stderr}".strip())
+        stack_started = True
         compose("up", "-d", "--build")
         wait_until("the API", lambda: request("GET", f"/transactions/{uuid.uuid4()}")[0] == 404, 180)
 
@@ -403,16 +535,27 @@ def main() -> int:
             except AssertionError as error:
                 failed = True
                 print(f"FAIL {scenario.__name__}: {error}", flush=True)
+            except Exception as error:  # e.g. a docker command that failed; the other scenarios still run
+                failed = True
+                print(f"FAIL {scenario.__name__}: {type(error).__name__}: {error}", flush=True)
     except Exception as error:  # the stack did not come up
         failed = True
         print(f"ERROR {error}", flush=True)
     finally:
-        if failed:
-            print(compose("logs", "--tail", "40"), flush=True)
-        if keep:
+        # Nothing to show or remove when the stack was never started, e.g. without the certificates
+        # (Compose cannot even read its file then). Each may still fail on its own.
+        try:
+            if failed and stack_started:
+                print(compose("logs", "--tail", "40"), flush=True)
+        except RuntimeError as error:
+            print(f"No logs: {error}", flush=True)
+        if stack_started and keep:
             print("Stack left running; remove it with: docker compose -p anomaly-guard-e2e down -v")
-        else:
-            compose("down", "-v", "--remove-orphans")
+        elif stack_started:
+            try:
+                compose("down", "-v", "--remove-orphans")
+            except RuntimeError as error:
+                print(f"Not removed: {error}", flush=True)
 
     return 1 if failed else 0
 

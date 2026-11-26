@@ -1,9 +1,14 @@
 # Local development stack: the API and the worker, each with its Dapr sidecar, plus PostgreSQL, Redis
 # and Jaeger (traces, http://localhost:16686).
 #   Everything:     docker compose -f infrastructure/compose.yaml up -d --build
+#                   (once before: python3 scripts/dapr_certs.py, the sidecars' certificates)
 #   Database only (API run with `dotnet run`, no messaging):
-#                   docker compose -f infrastructure/compose.yaml up -d postgres
+#                   docker compose -f infrastructure/postgres.yaml up -d
 name: anomaly-guard
+
+# The database, in a file of its own so that it starts without the certificates this file requires.
+include:
+  - postgres.yaml
 
 # Shared secret: each sidecar sends it to its app in the dapr-api-token header, and the apps admit only
 # calls that carry it. A demo value; in production it would come from a secret store.
@@ -16,6 +21,9 @@ x-daprd: &daprd
   restart: unless-stopped
   environment:
     APP_API_TOKEN: *app-api-token
+    # Root certificate of Sentry, the sidecars' certificate authority (mTLS); scripts/dapr_certs.py puts it in
+    # infrastructure/.env, which Compose reads by itself.
+    DAPR_TRUST_ANCHORS: ${DAPR_TRUST_ANCHORS:?run python3 scripts/dapr_certs.py first}
   volumes:
     - ./dapr/components:/components:ro
     - ./dapr/config:/config:ro
@@ -23,6 +31,8 @@ x-daprd: &daprd
     redis:
       condition: service_healthy
     jaeger:
+      condition: service_started
+    sentry:
       condition: service_started
 
 services:
@@ -61,7 +71,7 @@ services:
   # the same delay would follow every pause of the worker.
   anomaly-api-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-probe-timeout", "2500", "--app-health-threshold", "2"]
+    command: ["./daprd", "--app-id", "anomaly-api", "--app-port", "8080", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/api.yaml", "--enable-app-health-check", "--app-health-probe-interval", "3", "--app-health-probe-timeout", "2500", "--app-health-threshold", "2"]
     network_mode: "service:anomaly-api"
 
   anomaly-worker:
@@ -78,25 +88,8 @@ services:
 
   anomaly-worker-dapr:
     <<: *daprd
-    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components", "--config", "/config/tracing.yaml"]
+    command: ["./daprd", "--app-id", "anomaly-worker", "--app-port", "8000", "--dapr-http-port", "3500", "--resources-path", "/components", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/worker.yaml"]
     network_mode: "service:anomaly-worker"
-
-  postgres:
-    image: postgres:17-alpine
-    environment:
-      POSTGRES_DB: anomaly_guard
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-    ports:
-      # 5433 on the host, so it does not collide with a PostgreSQL already listening on 5432.
-      - "127.0.0.1:5433:5432"
-    volumes:
-      - postgres-data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d anomaly_guard"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
 
   # Broker behind the Dapr "eventbus" component; the apps never talk to it directly.
   # Append-only file on a volume: in the test, a message the broker accepted survived a killed Redis process and
@@ -117,13 +110,24 @@ services:
       timeout: 3s
       retries: 30
 
+  # Certificate authority of the sidecars: each gets a certificate for its app id from it, and Service
+  # Invocation between them uses mTLS. The root and issuer certificates are created once by
+  # scripts/dapr_certs.py (in dapr/certs, git-ignored); Sentry runs with your user id to read their key.
+  sentry:
+    image: daprio/sentry:1.19.1
+    command: ["./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml"]
+    user: ${DAPR_CERTS_USER:?run python3 scripts/dapr_certs.py first}
+    volumes:
+      - ./dapr/certs:/certs:ro
+      - ./dapr/sentry:/config:ro
+    restart: unless-stopped
+
   # Trace backend (in memory: traces are gone after a restart). Receives OTLP on 4318 from the sidecars
-  # (dapr/config/tracing.yaml) and from the apps (OTEL_* variables above); UI on http://localhost:16686.
+  # (dapr/config/api.yaml and worker.yaml) and from the apps (OTEL_* variables above); UI on http://localhost:16686.
   jaeger:
     image: jaegertracing/jaeger:2.22.0
     ports:
       - "127.0.0.1:16686:16686"
 
 volumes:
-  postgres-data:
   redis-data:

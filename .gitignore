@@ -480,3 +480,6 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Certificate authority for mTLS between the Dapr sidecars (scripts/dapr_certs.py)
+infrastructure/dapr/certs/

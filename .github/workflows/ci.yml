@@ -80,9 +80,14 @@ jobs:
       - name: Build worker image
         run: docker build --tag anomaly-worker:ci src/anomaly-worker
 
-      # Catches a broken compose file or Dapr resource path before anyone runs the demo.
-      - name: Validate compose file
-        run: docker compose -f infrastructure/compose.yaml config --quiet
+      # Catches a broken compose file or Dapr resource path before anyone runs the demo. The database
+      # alone must start without the certificates, so it is checked first; the full stack needs the
+      # certificate authority of the sidecars (mTLS), created once by the script.
+      - name: Validate compose files
+        run: |
+          docker compose -f infrastructure/postgres.yaml config --quiet
+          python3 scripts/dapr_certs.py
+          docker compose -f infrastructure/compose.yaml config --quiet
 
   e2e:
     name: End-to-end (Dapr)

@@ -144,6 +144,24 @@ def sidecar_get(app: str, path: str) -> dict:
     return json.loads(output)
 
 
+def api_sidecar_invokes_worker(method: str) -> tuple[int, str]:
+    """POST through the API's sidecar to a method of the worker; the reason Dapr gives when it refuses."""
+    container = compose("ps", "-q", "anomaly-api").strip()
+    output = subprocess.run(["docker", "run", "--rm", "--network", f"container:{container}", CURL_IMAGE, "-s",
+                             "-w", "\n%{http_code}", "-X", "POST", "-H", "Content-Type: application/json", "-d", "{}",
+                             f"http://localhost:3500/v1.0/invoke/anomaly-worker/method/{method}"],
+                            capture_output=True, text=True, check=True).stdout
+    body, _, status = output.rpartition("\n")
+    try:
+        message = json.loads(body).get("message", "")  # Dapr's error: {"errorCode": ..., "message": ...}
+    except (json.JSONDecodeError, AttributeError):
+        message = body
+    # The gRPC status the worker's sidecar answered with: "rpc error: code = PermissionDenied desc = <reason>".
+    reason = (message.split("desc = ", 1)[1] if "desc = " in message
+              else "circuit breaker is open" if "circuit breaker is open" in message else "")
+    return int(status), reason
+
+
 def worker_sidecar_publish(topic: str) -> tuple[int, str]:
     code = (
         "import urllib.request, urllib.error\n"
@@ -280,12 +298,19 @@ def step_deadletters() -> None:
 
 
 def step_security() -> None:
-    title("Only the sidecar may call the apps, and each app may publish only its own topic")
+    title("Only the sidecar may call the apps, each app publishes only its own topic, only the API invokes the worker")
     forged = {"data": {"analysisId": str(uuid.uuid4())}}
     status, _, _ = http("POST", API + "/events/transaction-analyzed", forged)
     say(f"a forged result posted straight to the API -> {status} (no dapr-api-token)")
     status, text = worker_sidecar_publish("transaction.analysis-requested.v1")
     say(f"the worker's sidecar asked to publish an analysis request -> {status} {json.loads(text).get('errorCode', '') if text else ''}")
+    status, reason = api_sidecar_invokes_worker("events/analysis-requested")
+    if "circuit breaker" in reason or (status == 500 and not reason):
+        # Refused before (e.g. at a rehearsal): Dapr's own retries opened the breaker of this method, which
+        # now answers for it for a while. The preview has a breaker of its own and is not affected.
+        reason = "(refused earlier; the circuit breaker of this method answers now)"
+    say(f"the API's sidecar asked to invoke the worker's event endpoint -> {status} {reason}")
+    say("(mTLS between the sidecars; the worker's sidecar allows the API only POST /analyze/preview)")
     pause()
 
 

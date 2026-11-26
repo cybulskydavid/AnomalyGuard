@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Text.Json;
 using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
@@ -17,9 +18,16 @@ public sealed class DaprAnalysisPreviewClient(HttpClient httpClient, IOptions<Pr
     {
         try
         {
+            // Serialized up front, so the request carries its Content-Length. PostAsJsonAsync streams the JSON
+            // without one, and Dapr 1.19 does not retry a request body it takes for a stream: after a 5xx
+            // from the worker it passed the error on instead of retrying as worker-invocation.yaml says
+            // (measured). The body is a few hundred bytes.
+            using var content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(request, ContractJson.Options));
+            content.Headers.ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" };
+
             // POST /v1.0/invoke/{app-id}/method/{method}: no broker involved, the caller waits for the answer.
-            using var response = await httpClient.PostAsJsonAsync(
-                $"/v1.0/invoke/{options.Value.WorkerAppId}/method/analyze/preview", request, ContractJson.Options, cancellationToken);
+            using var response = await httpClient.PostAsync(
+                $"/v1.0/invoke/{options.Value.WorkerAppId}/method/analyze/preview", content, cancellationToken);
 
             if (!response.IsSuccessStatusCode)
             {
