@@ -13,6 +13,8 @@ A demo for a talk about [Dapr](https://dapr.io). A .NET API registers account tr
 | End-to-end test against the real stack | working (`tests/e2e`) |
 | Dapr Service Invocation: synchronous preview | working |
 
+Next, in [ROADMAP.md](ROADMAP.md): version 2.0 replaces `rules-v0` with a model trained on public data and tracked in MLflow.
+
 ## How it works
 
 1. `POST /transactions` stores the transaction, an analysis request and an outbox message in one PostgreSQL transaction.
