@@ -1,6 +1,6 @@
 [project]
 name = "anomaly-worker"
-version = "0.1.0"
+version = "1.0.0"
 description = "Stateless analysis worker of the AnomalyGuard demo, driven by Dapr Pub/Sub."
 requires-python = ">=3.12"
 dependencies = [
