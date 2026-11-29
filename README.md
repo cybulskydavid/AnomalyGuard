@@ -228,3 +228,7 @@ python3 tests/e2e/run_e2e.py           # needs Docker; add --keep to leave the s
 ```
 
 It starts its own Compose project (`anomaly-guard-e2e`, fresh database, API on port 5262), so a running demo and its data are not touched. Scenarios: the preview answers and stores nothing; a transaction gets exactly one analysis; its registration, the outbox, both sidecars, the worker and the stored result form one trace in Jaeger; a result posted to the API without the sidecar's token is rejected; the worker's sidecar refuses to publish a request, and a request the worker rejects still reaches the dead-letter topic; with the worker and its sidecar stopped the preview fails within its time limit while the request waits in Redis and is analysed once they are back; a preview the worker fails once with 503 is retried by the API's sidecar and succeeds; with the worker hung, the API's sidecar ends the preview in about 2 s and then fails it at once (circuit breaker); with the database down the API reports itself unhealthy and its sidecar stops delivering; a request waiting in Redis survives `kill -9` of Redis; messages rejected on both topics are recorded in `dead_letters`, also when their envelope is not even JSON; only the API may invoke the worker, and only for the preview; a duplicated result is acknowledged and still leaves one analysis. CI runs it in its own job.
+
+## License
+
+[MIT](LICENSE).
