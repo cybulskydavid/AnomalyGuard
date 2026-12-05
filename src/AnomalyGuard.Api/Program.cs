@@ -61,7 +61,7 @@ app.MapHealthChecks("/healthz");
 app.MapEventSubscribers();
 app.MapDeadLetterSubscriber();
 
-app.Run();
+await app.RunAsync();
 
 /// <summary>Exposes the entry point to the integration tests (WebApplicationFactory).</summary>
 public partial class Program;

@@ -58,13 +58,69 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v10.3.3  # this action publishes no floating major tag
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           version: "0.13.1"
 
       # The tests also read the shared message contracts in tests/contracts.
       - name: Test
-        run: uv run --frozen pytest
+        run: uv run --frozen --no-build pytest
+
+  # Both projects go into one SonarQube analysis. C# can only be analyzed by the SonarScanner for .NET,
+  # which watches the build between "begin" and "end"; it picks up the Python files along the way.
+  sonarqube:
+    name: SonarQube
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Pull requests from forks and from Dependabot get no secrets, so the analysis cannot run for them.
+    if: >-
+      github.actor != 'dependabot[bot]' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    env:
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    steps:
+      # The full history lets SonarQube tell new code from old and attribute issues to commits.
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 10.0.x
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
+        with:
+          version: "0.13.1"
+
+      - name: Install SonarScanner for .NET
+        run: dotnet tool install --global dotnet-sonarscanner --version "12.*"
+
+      - name: Begin SonarQube analysis
+        run: >-
+          dotnet sonarscanner begin
+          /k:"${{ vars.SONAR_PROJECT_KEY }}"
+          /o:"${{ vars.SONAR_ORGANIZATION }}"
+          /d:sonar.token="$SONAR_TOKEN"
+          /d:sonar.qualitygate.wait=true
+          /d:sonar.projectBaseDir="$GITHUB_WORKSPACE"
+          /d:sonar.exclusions="**/Infrastructure/Persistence/Migrations/**"
+          /d:sonar.coverage.exclusions="scripts/**,tests/**,src/anomaly-worker/tests/**"
+          /d:sonar.cs.opencover.reportsPaths="**/TestResults/**/coverage.opencover.xml"
+          /d:sonar.python.version="3.12"
+          /d:sonar.python.coverage.reportPaths="src/anomaly-worker/coverage.xml"
+
+      - name: Build
+        run: dotnet build --configuration Release
+
+      - name: Test API with coverage
+        run: dotnet test --no-build --configuration Release --collect:"XPlat Code Coverage;Format=opencover"
+
+      - name: Test worker with coverage
+        working-directory: src/anomaly-worker
+        run: uv run --frozen --no-build --with "pytest-cov>=6" pytest --cov=app --cov-report=xml:coverage.xml
+
+      - name: End SonarQube analysis
+        run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
 
   docker-images:
     name: Build images

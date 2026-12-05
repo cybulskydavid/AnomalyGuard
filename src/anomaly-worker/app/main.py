@@ -31,9 +31,12 @@ def create_app(
     async def lifespan(app: FastAPI):
         owned = DaprPublisher(settings) if publisher is None else None
         app.state.publisher = publisher or owned
-        yield
-        if owned is not None:
-            await owned.aclose()
+        try:
+            yield
+        finally:
+            # Also runs when the server stops with an error or the task is cancelled.
+            if owned is not None:
+                await owned.aclose()
 
     app = FastAPI(title="anomaly-worker", lifespan=lifespan)
     app.state.clock = clock
