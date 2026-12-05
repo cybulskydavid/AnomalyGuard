@@ -101,6 +101,7 @@ jobs:
           /k:"${{ vars.SONAR_PROJECT_KEY }}"
           /o:"${{ vars.SONAR_ORGANIZATION }}"
           /d:sonar.token="$SONAR_TOKEN"
+          /d:sonar.qualitygate.wait=true
           /d:sonar.projectBaseDir="$GITHUB_WORKSPACE"
           /d:sonar.exclusions="**/Infrastructure/Persistence/Migrations/**"
           /d:sonar.coverage.exclusions="scripts/**,tests/**,src/anomaly-worker/tests/**"
