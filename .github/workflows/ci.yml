@@ -58,13 +58,13 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      - uses: astral-sh/setup-uv@v10.3.3  # this action publishes no floating major tag
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           version: "0.13.1"
 
       # The tests also read the shared message contracts in tests/contracts.
       - name: Test
-        run: uv run --frozen pytest
+        run: uv run --frozen --no-build pytest
 
   # Both projects go into one SonarQube analysis. C# can only be analyzed by the SonarScanner for .NET,
   # which watches the build between "begin" and "end"; it picks up the Python files along the way.
@@ -88,7 +88,7 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - uses: astral-sh/setup-uv@v10.3.3  # this action publishes no floating major tag
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2  # v10.3.3
         with:
           version: "0.13.1"
 
@@ -116,7 +116,7 @@ jobs:
 
       - name: Test worker with coverage
         working-directory: src/anomaly-worker
-        run: uv run --frozen --with "pytest-cov>=6" pytest --cov=app --cov-report=xml:coverage.xml
+        run: uv run --frozen --no-build --with "pytest-cov>=6" pytest --cov=app --cov-report=xml:coverage.xml
 
       - name: End SonarQube analysis
         run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"

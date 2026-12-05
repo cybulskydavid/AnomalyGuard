@@ -4,8 +4,9 @@ COPY --from=ghcr.io/astral-sh/uv:0.13.1 /uv /bin/uv
 WORKDIR /app
 
 # Dependencies first, so their layer is reused while only the code changes.
+# Only prebuilt wheels are installed (--no-build), so no package can run a setup script during the build.
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-dev --no-install-project
+RUN uv sync --frozen --no-dev --no-install-project --no-build
 
 COPY app ./app
 
