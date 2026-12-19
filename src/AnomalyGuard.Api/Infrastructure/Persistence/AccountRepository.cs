@@ -48,4 +48,10 @@ public sealed class AccountRepository(AnomalyGuardDbContext dbContext) : IAccoun
 
         return stillAuthorized ? account : null;
     }
+
+    public Task<bool> IsOwnedByTenantAsync(Guid accountId, Guid tenantId, CancellationToken cancellationToken) => (
+        from account in dbContext.Accounts
+        join customer in dbContext.Customers on account.CustomerId equals customer.Id
+        where account.Id == accountId && customer.TenantId == tenantId
+        select account.Id).AnyAsync(cancellationToken);
 }

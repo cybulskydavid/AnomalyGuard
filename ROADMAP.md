@@ -132,6 +132,7 @@ A Python project of its own, `training/` (uv), apart from the worker, which only
 - OIDC with the tenant as a claim in the token instead of the `X-Tenant-Id` header (Keycloak in Compose), and row-level security per tenant in PostgreSQL.
 - Secrets from a Dapr secret store instead of the shared token in `compose.yaml`.
 - Kubernetes with Helm. Sentry then checks each pod's service account, which closes the self-hosted limitation of any app id getting a certificate. KEDA scales the worker on stream lag.
+- `GET /transactions`: the calling tenant's own transactions, page by page, also for a suspended tenant. Today a transaction can only be read by its id.
 - Metrics, dashboards, SLOs and alerts; load tests (k6).
 - The other known limitations: amounts in several currencies (converted, or statistics per currency), late transactions updating the contexts after them, reprocessing dead letters, and trimming the streams or moving to Kafka (for Dapr a change of component; Kafka's retention also allows replays).
 

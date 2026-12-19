@@ -43,7 +43,12 @@ public sealed class CreateTransactionHandler(
 
         var account = await accounts.LockForTenantAsync(command.AccountId, tenantId, cancellationToken);
         if (account is null)
-            return new CreateTransactionResult.AccountNotFound();
+        {
+            // The status is not read again: it may have changed since the refusal.
+            return await accounts.IsOwnedByTenantAsync(command.AccountId, tenantId, cancellationToken)
+                ? new CreateTransactionResult.TenantSuspended()
+                : new CreateTransactionResult.AccountNotFound();
+        }
 
         if (account.Status != AccountStatus.Active)
             return new CreateTransactionResult.AccountNotActive();

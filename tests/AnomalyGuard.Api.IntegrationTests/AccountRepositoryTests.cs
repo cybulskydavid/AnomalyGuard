@@ -1,5 +1,4 @@
 using AnomalyGuard.Api.Domain.Accounts;
-using AnomalyGuard.Api.Domain.Tenants;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
@@ -21,8 +20,7 @@ public sealed class AccountRepositoryTests(AnomalyGuardApiFactory factory) : ICl
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
         if (suspendedTenant)
         {
-            await factory.WithDbContextAsync(db => db.Tenants.Where(t => t.Id == tenantId)
-                .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Status, TenantStatus.Suspended)));
+            await factory.SuspendTenantAsync(tenantId);
             return (accountId, tenantId);
         }
 
@@ -119,8 +117,7 @@ public sealed class AccountRepositoryTests(AnomalyGuardApiFactory factory) : ICl
         await WaitUntilBlockedAsync(readerDb, writerDb, deadline.Token);
 
         // The suspension does not touch the account row, so it commits while the reader is still waiting.
-        await factory.WithDbContextAsync(db => db.Tenants.Where(t => t.Id == tenantId)
-            .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Status, TenantStatus.Suspended)));
+        await factory.SuspendTenantAsync(tenantId);
         await writerTransaction.CommitAsync(deadline.Token);
 
         Assert.Null(await readTask);

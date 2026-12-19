@@ -13,7 +13,10 @@ public sealed class Tenant
     public Guid Id { get; private set; }
     public string Name { get; private set; } = null!;
 
-    /// <summary>Only an <see cref="TenantStatus.Active"/> tenant may register transactions.</summary>
+    /// <summary>
+    /// Only an <see cref="TenantStatus.Active"/> tenant may register transactions; a suspended one can still read
+    /// its own. A registration that passed the check before the suspension was committed may still finish.
+    /// </summary>
     public TenantStatus Status { get; private set; }
 
     public DateTimeOffset CreatedAt { get; private set; }
