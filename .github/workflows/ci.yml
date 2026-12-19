@@ -83,8 +83,6 @@ jobs:
     if: >-
       github.actor != 'dependabot[bot]' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
     steps:
       # The full history lets SonarQube tell new code from old and attribute issues to commits.
       - uses: actions/checkout@v7
@@ -102,7 +100,11 @@ jobs:
       - name: Install SonarScanner for .NET
         run: dotnet tool install --global dotnet-sonarscanner --version "12.*"
 
+      # Only "begin" and "end" get the token. The steps around them run third-party code (actions, NuGet and
+      # Python packages) that has no use for it.
       - name: Begin SonarQube analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: >-
           dotnet sonarscanner begin
           /k:"${{ vars.SONAR_PROJECT_KEY }}"
@@ -127,6 +129,8 @@ jobs:
         run: uv run --frozen --no-build --with "pytest-cov>=6" pytest --cov=app --cov-report=xml:coverage.xml
 
       - name: End SonarQube analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
 
   docker-images:
