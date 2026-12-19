@@ -18,6 +18,7 @@ which runs with your user id (DAPR_CERTS_USER in .env). Demo only: in self-hoste
 certificate for whoever asks (its validator is 'insecure'), so any process that reaches it can get one.
 """
 
+import json
 import os
 import pathlib
 import ssl
@@ -29,11 +30,24 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 CERTS = ROOT / "infrastructure" / "dapr" / "certs"
 SENTRY_CONFIG = ROOT / "infrastructure" / "dapr" / "sentry"
 ENV_FILE = ROOT / "infrastructure" / ".env"
-SENTRY_IMAGE = "daprio/sentry:1.19.1"
+COMPOSE_FILE = ROOT / "infrastructure" / "compose.yaml"
 FILES = ("ca.crt", "issuer.crt", "issuer.key")
 # Sentry runs as you, so it can read the key that only you may read. Windows has no user ids, and Docker
 # Desktop's mounts do not check them; there it keeps the image's own user (nonroot in Dapr's images).
 USER = f"{os.getuid()}:{os.getgid()}" if hasattr(os, "getuid") else "65532:65532"
+
+
+def sentry_image() -> str:
+    """The image of the stack's own Sentry: compose.yaml is the only place that names the Dapr version."""
+    # Without --no-interpolate Compose refuses the file until .env has the values this script writes.
+    result = subprocess.run(["docker", "compose", "-f", str(COMPOSE_FILE), "config", "--no-interpolate", "--format", "json"],
+                            capture_output=True, encoding="utf-8")
+    if result.returncode != 0:
+        sys.exit(f"Docker Compose cannot read {COMPOSE_FILE.relative_to(ROOT)}:\n{result.stderr}")
+    image = json.loads(result.stdout)["services"].get("sentry", {}).get("image")
+    if not image:
+        sys.exit(f"{COMPOSE_FILE.relative_to(ROOT)} names no image for the service 'sentry'.")
+    return image
 
 
 def generate() -> None:
@@ -42,7 +56,7 @@ def generate() -> None:
     subprocess.run([
         "docker", "run", "-d", "--name", name, "--user", USER,
         "-v", f"{CERTS}:/certs", "-v", f"{SENTRY_CONFIG}:/config:ro",
-        SENTRY_IMAGE, "./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml",
+        sentry_image(), "./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml",
     ], check=True, capture_output=True)
     try:
         deadline = time.monotonic() + 30
@@ -66,7 +80,7 @@ def sentry_accepts() -> str | None:
     subprocess.run([
         "docker", "run", "-d", "--name", name, "--user", USER,
         "-v", f"{CERTS}:/certs:ro", "-v", f"{SENTRY_CONFIG}:/config:ro",
-        SENTRY_IMAGE, "./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml",
+        sentry_image(), "./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml",
     ], check=True, capture_output=True)
     def logs() -> str:
         result = subprocess.run(["docker", "logs", name], capture_output=True, text=True)
