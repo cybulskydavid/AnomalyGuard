@@ -64,16 +64,17 @@ jobs:
         with:
           version: "0.13.1"
 
-      # Lints all Python in the repository, not only the worker (ruff.toml).
+      # Lints all Python in the repository, not only the worker (ruff.toml). Here and below, --locked fails when
+      # uv.lock does not match pyproject.toml; --frozen would use the outdated file.
       - name: Lint
-        run: uv run --frozen --no-build ruff check ../..
+        run: uv run --locked --no-build ruff check ../..
 
       - name: Check formatting
-        run: uv run --frozen --no-build ruff format --check ../..
+        run: uv run --locked --no-build ruff format --check ../..
 
       # The tests also read the shared message contracts in tests/contracts.
       - name: Test
-        run: uv run --frozen --no-build pytest
+        run: uv run --locked --no-build pytest
 
   # Both projects go into one SonarQube analysis. C# can only be analyzed by the SonarScanner for .NET,
   # which watches the build between "begin" and "end"; it picks up the Python files along the way.
@@ -133,7 +134,7 @@ jobs:
 
       - name: Test worker with coverage
         working-directory: src/anomaly-worker
-        run: uv run --frozen --no-build --with "pytest-cov>=6" pytest --cov=app --cov-report=xml:coverage.xml
+        run: uv run --locked --no-build pytest --cov=app --cov-report=xml:coverage.xml
 
       - name: End SonarQube analysis
         env:
