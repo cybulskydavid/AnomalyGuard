@@ -453,6 +453,20 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
     }
 
     [Fact]
+    public async Task Missing_account_id_is_an_invalid_request_and_not_an_unknown_account()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!.AsObject();
+        request.Remove("accountId");
+
+        var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("AccountId is required.", problem.GetProperty("detail").GetString());
+    }
+
+    [Fact]
     public async Task Missing_occurred_at_is_rejected()
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();

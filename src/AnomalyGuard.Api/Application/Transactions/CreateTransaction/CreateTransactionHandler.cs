@@ -31,6 +31,11 @@ public sealed class CreateTransactionHandler(
     public async Task<CreateTransactionResult> HandleAsync(
         Guid tenantId, CreateTransactionCommand command, CancellationToken cancellationToken)
     {
+        // Left out of the body it arrives as the empty id, which no account has: an incomplete request, not an
+        // unknown account.
+        if (command.AccountId == Guid.Empty)
+            return new CreateTransactionResult.Invalid($"{nameof(Transaction.AccountId)} is required.");
+
         // Registration reads the account's history and then writes a row that depends on it. The
         // transaction and the account lock make that one step per account: concurrent requests for the
         // same account run one after another, each seeing the transactions committed before it.
