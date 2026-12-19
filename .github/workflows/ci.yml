@@ -6,9 +6,12 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A newer push to the same branch or pull request cancels the run that is still in progress.
+# A newer push to a pull request cancels the run that is still in progress. Every other run gets a group of
+# its own: a re-run, because repeating an outdated one would cancel the current one, and any run outside pull
+# requests, so that each push to main keeps a complete result. Turning off only the cancelling would not be
+# enough: a group holds a single waiting run, and a newer one replaces it.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.run_attempt == 1 && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 permissions:
@@ -20,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
           global-json-file: global.json
 
@@ -42,7 +45,7 @@ jobs:
 
       - name: Upload test results
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: test-results
           path: "**/TestResults/*.trx"
@@ -56,22 +59,23 @@ jobs:
       run:
         working-directory: src/anomaly-worker
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
           version: "0.13.1"
 
-      # Lints all Python in the repository, not only the worker (ruff.toml).
+      # Lints all Python in the repository, not only the worker (ruff.toml). Here and below, --locked fails when
+      # uv.lock does not match pyproject.toml; --frozen would use the outdated file.
       - name: Lint
-        run: uv run --frozen --no-build ruff check ../..
+        run: uv run --locked --no-build ruff check ../..
 
       - name: Check formatting
-        run: uv run --frozen --no-build ruff format --check ../..
+        run: uv run --locked --no-build ruff format --check ../..
 
       # The tests also read the shared message contracts in tests/contracts.
       - name: Test
-        run: uv run --frozen --no-build pytest
+        run: uv run --locked --no-build pytest
 
   # Both projects go into one SonarQube analysis. C# can only be analyzed by the SonarScanner for .NET,
   # which watches the build between "begin" and "end"; it picks up the Python files along the way.
@@ -83,15 +87,18 @@ jobs:
     if: >-
       github.actor != 'dependabot[bot]' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    env:
-      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+    # Runs on main overlap, but their analyses must not: if an older commit reported last, its result would replace
+    # the newer one. So this job waits for the one before it; "max" keeps every waiting job, not only the latest.
+    concurrency:
+      group: sonarqube-${{ github.ref }}
+      queue: max
     steps:
       # The full history lets SonarQube tell new code from old and attribute issues to commits.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
           global-json-file: global.json
 
@@ -100,9 +107,13 @@ jobs:
           version: "0.13.1"
 
       - name: Install SonarScanner for .NET
-        run: dotnet tool install --global dotnet-sonarscanner --version "12.*"
+        run: dotnet tool restore  # the version in .config/dotnet-tools.json: it gets the token below
 
+      # Only "begin" and "end" get the token. The steps around them run third-party code (actions, NuGet and
+      # Python packages) that has no use for it.
       - name: Begin SonarQube analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: >-
           dotnet sonarscanner begin
           /k:"${{ vars.SONAR_PROJECT_KEY }}"
@@ -124,9 +135,11 @@ jobs:
 
       - name: Test worker with coverage
         working-directory: src/anomaly-worker
-        run: uv run --frozen --no-build --with "pytest-cov>=6" pytest --cov=app --cov-report=xml:coverage.xml
+        run: uv run --locked --no-build pytest --cov=app --cov-report=xml:coverage.xml
 
       - name: End SonarQube analysis
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
 
   docker-images:
@@ -134,7 +147,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # Only proves the Dockerfiles still build; the images are not pushed anywhere.
       - name: Build API image
@@ -143,12 +156,14 @@ jobs:
       - name: Build worker image
         run: docker build --tag anomaly-worker:ci src/anomaly-worker
 
-      # Catches a broken compose file or Dapr resource path before anyone runs the demo. The database
-      # alone must start without the certificates, so it is checked first; the full stack needs the
-      # certificate authority of the sidecars (mTLS), created once by the script.
+      # Catches a broken compose file before anyone runs the demo; "config" does not check that mounted files
+      # exist, the end-to-end test does. The database alone must start without the certificates, so it is
+      # started first; the full stack needs the certificate authority of the sidecars (mTLS), created once by
+      # the script.
       - name: Validate compose files
         run: |
-          docker compose -f infrastructure/postgres.yaml config --quiet
+          docker compose -f infrastructure/postgres.yaml up --detach --wait
+          docker compose -f infrastructure/postgres.yaml down --volumes
           python3 scripts/dapr_certs.py
           docker compose -f infrastructure/compose.yaml config --quiet
 
@@ -157,7 +172,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # The only job where messages really go through the Dapr sidecars and Redis Streams; the test
       # suites above replace the sidecar with fakes.
