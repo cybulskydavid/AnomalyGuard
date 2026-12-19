@@ -57,12 +57,12 @@ internal sealed partial class MoneyJsonConverter : JsonConverter<decimal>
 
         var number = text is null ? Match.Empty : JsonNumber().Match(text);
         if (!number.Success || (!allowExponent && number.Groups["exponent"].Success))
-            throw new JsonException(allowExponent
+            throw new InvalidValueException(allowExponent
                 ? "A money amount must be a number such as 5400.00."
                 : "A money amount must be a plain decimal such as \"5400.00\".");
 
         if (!FitsADecimal(number))
-            throw new JsonException($"A money amount can have at most {MaxDigits} digits; more could not be read exactly.");
+            throw new InvalidValueException($"A money amount can have at most {MaxDigits} digits; more could not be read exactly.");
 
         return decimal.Parse(text!, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
             CultureInfo.InvariantCulture);

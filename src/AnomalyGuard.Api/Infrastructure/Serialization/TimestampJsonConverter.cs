@@ -17,7 +17,7 @@ internal sealed class TimestampJsonConverter : JsonConverter<DateTimeOffset>
         if (reader.TokenType != JsonTokenType.String
             || !reader.TryGetDateTimeOffset(out var value)
             || !HasOffset(reader.GetString()!))
-            throw new JsonException("A timestamp must be in ISO 8601 format with an offset, such as 2026-11-16T10:00:00Z.");
+            throw new InvalidValueException("A timestamp must be in ISO 8601 format with an offset, such as 2026-11-16T10:00:00Z.");
 
         return value;
     }

@@ -23,11 +23,11 @@ public static partial class AnalysisPreviewEndpoints
                 "the profile may be left out (cold start). Returns 400 for missing or invalid features, 503 when " +
                 "the worker cannot be reached, fails or gives an answer that cannot be used, and 504 when it " +
                 "does not answer in time; the request is not queued for later.")
-            // Documents the body, and makes routing answer 415 (without a body) to any other content type
+            // Documents the body, and makes routing answer 415 to any other content type
             // before the handler runs.
             .Accepts<PreviewAnalysisRequest>("application/json")
             .ProducesProblem(StatusCodes.Status400BadRequest)
-            .Produces(StatusCodes.Status415UnsupportedMediaType)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
             .ProducesProblem(StatusCodes.Status504GatewayTimeout);
 

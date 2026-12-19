@@ -2,6 +2,7 @@ using AnomalyGuard.Api.Application;
 using AnomalyGuard.Api.Infrastructure;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Infrastructure.Serialization;
+using AnomalyGuard.Api.Presentation;
 using AnomalyGuard.Api.Presentation.Endpoints.Analysis;
 using AnomalyGuard.Api.Presentation.Endpoints.Transactions;
 using AnomalyGuard.Api.Presentation.Events;
@@ -38,7 +39,7 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document,
 
     return Task.CompletedTask;
 }));
-builder.Services.AddProblemDetails();
+builder.Services.AddErrorResponses();
 // The public API keeps money as JSON numbers, but reads them like the contracts do: an amount with more
 // digits than a decimal holds is a 400 instead of being rounded by the default converter. Every decimal
 // in the public API is a money amount. A timestamp must carry its offset.
@@ -54,6 +55,8 @@ builder.Services.AddServiceInvocation();
 builder.Services.AddTracing(builder.Configuration);
 
 var app = builder.Build();
+
+app.UseErrorResponses();
 
 if (app.Environment.IsDevelopment())
 {

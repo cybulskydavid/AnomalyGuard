@@ -1,0 +1,90 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text;
+using System.Text.Json;
+using AnomalyGuard.Api.Application.Abstractions.ServiceInvocation;
+using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace AnomalyGuard.Api.IntegrationTests;
+
+/// <summary>Errors have a problem details body in every environment, also outside Development, where the other tests run.</summary>
+public sealed class ErrorResponseTests(AnomalyGuardApiFactory factory) : IClassFixture<AnomalyGuardApiFactory>
+{
+    private const string Secret = "internal details";
+
+    private sealed class BrokenPreviewClient : IAnalysisPreviewClient
+    {
+        public Task<PreviewAnalysisResponse> PreviewAsync(PreviewAnalysisRequest request, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException(Secret);
+    }
+
+    private WebApplicationFactory<Program> In(string environment) => factory.WithWebHostBuilder(builder => builder
+        .UseEnvironment(environment)
+        .ConfigureTestServices(services => services.AddSingleton<IAnalysisPreviewClient, BrokenPreviewClient>()));
+
+    private static async Task<string?> DetailAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        Assert.Equal(status, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal((int)status, problem.GetProperty("status").GetInt32());
+        return problem.TryGetProperty("detail", out var detail) ? detail.GetString() : null;
+    }
+
+    public static TheoryData<string, string, string> UnreadableBodies()
+    {
+        var data = new TheoryData<string, string, string>();
+        foreach (var environment in new[] { "Production", "Development" })
+        {
+            data.Add(environment, "{", "not valid JSON");
+            data.Add(environment, """{"accountId": "nope"}""", "$.accountId");
+            data.Add(environment, """{"amount": "abc"}""", "$.amount cannot be read. A money amount must be");
+            data.Add(environment, """{"occurredAt": "2026-11-16T10:00:00"}""", "$.occurredAt cannot be read. A timestamp must be");
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(UnreadableBodies))]
+    public async Task Unreadable_request_says_what_is_wrong(string environment, string body, string expected)
+    {
+        using var app = In(environment);
+        var client = app.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", Guid.NewGuid().ToString());
+
+        var response = await client.PostAsync("/transactions", new StringContent(body, Encoding.UTF8, "application/json"));
+
+        var detail = await DetailAsync(response, HttpStatusCode.BadRequest);
+        Assert.Contains(expected, detail);
+        Assert.DoesNotContain("System.", detail);
+        Assert.DoesNotContain("AnomalyGuard", detail);
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Development")]
+    public async Task Unhandled_exception_has_a_body_without_internal_details(string environment)
+    {
+        using var app = In(environment);
+
+        var response = await app.CreateClient().PostAsync("/analysis/preview", new StringContent(
+            File.ReadAllText("contracts/analysis-preview.request.json"), Encoding.UTF8, "application/json"));
+
+        await DetailAsync(response, HttpStatusCode.InternalServerError);
+        Assert.DoesNotContain(Secret, await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Errors_of_the_routing_have_a_body()
+    {
+        using var app = In("Production");
+        var client = app.CreateClient();
+
+        await DetailAsync(await client.GetAsync("/nope"), HttpStatusCode.NotFound);
+        await DetailAsync(await client.PostAsync("/analysis/preview", new StringContent("x")), HttpStatusCode.UnsupportedMediaType);
+    }
+}
