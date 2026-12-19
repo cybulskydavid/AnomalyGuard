@@ -1,0 +1,5 @@
+root = true
+
+# The same line endings as in .gitattributes. Without this, dotnet format on Windows expects CRLF in C# files.
+[*.cs]
+end_of_line = lf
