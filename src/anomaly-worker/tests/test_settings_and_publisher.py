@@ -44,6 +44,11 @@ def test_invalid_setting_fails_at_startup(monkeypatch, name, value):
         Settings.from_env()
 
 
+def test_invalid_setting_passed_in_code_fails_too():
+    with pytest.raises(ValueError, match="PUBLISH_TIMEOUT_SECONDS"):
+        Settings(publish_timeout_seconds=float("nan"))
+
+
 def publish_with(handler) -> None:
     publisher = DaprPublisher(Settings(pubsub_name="configured-bus"), transport=httpx.MockTransport(handler))
     asyncio.run(publisher.publish(RESULT))
