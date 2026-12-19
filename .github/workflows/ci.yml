@@ -105,7 +105,7 @@ jobs:
           version: "0.13.1"
 
       - name: Install SonarScanner for .NET
-        run: dotnet tool install --global dotnet-sonarscanner --version "12.*"
+        run: dotnet tool restore  # the version in .config/dotnet-tools.json: it gets the token below
 
       # Only "begin" and "end" get the token. The steps around them run third-party code (actions, NuGet and
       # Python packages) that has no use for it.
