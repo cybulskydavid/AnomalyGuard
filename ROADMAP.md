@@ -133,7 +133,7 @@ A Python project of its own, `training/` (uv), apart from the worker, which only
 - Secrets from a Dapr secret store instead of the shared token in `compose.yaml`.
 - Kubernetes with Helm. Sentry then checks each pod's service account, which closes the self-hosted limitation of any app id getting a certificate. KEDA scales the worker on stream lag.
 - Metrics, dashboards, SLOs and alerts; load tests (k6).
-- The other known limitations: amounts in several currencies (converted, or statistics per currency), late transactions updating the contexts after them, reprocessing dead letters, and trimming the streams or moving to Kafka (for Dapr a change of component; Kafka's retention also allows replays).
+- The other known limitations: amounts in several currencies (converted, or statistics per currency), late transactions updating the contexts after them, reprocessing dead letters, sending requests again that never got a result, and moving to Kafka (for Dapr a change of component; Kafka's retention also allows replays).
 
 ## Non-goals
 

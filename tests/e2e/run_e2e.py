@@ -4,7 +4,8 @@ Unlike the .NET and Python test suites, nothing is faked here: messages go throu
 Redis Streams, and the preview through Dapr Service Invocation. Run from the repository root (needs Docker; Python standard library only):
 
     python3 tests/e2e/run_e2e.py          # start, test, tear down
-    python3 tests/e2e/run_e2e.py --keep   # leave the stack running afterwards, for inspection
+    python3 tests/e2e/run_e2e.py --keep   # leave the stack running afterwards, for inspection;
+                                          # the next run removes it
 
 The stack runs as a separate Compose project with fresh volumes and the API on port 5262, so it does
 not touch the local demo stack (port 5261) or its data. Every wait polls for a condition and fails
@@ -142,6 +143,39 @@ def preview() -> tuple[int, dict | None, float]:
 def row_counts() -> str:
     return sql("SELECT (SELECT count(*) FROM transactions)||'/'||(SELECT count(*) FROM analyses)"
                "||'/'||(SELECT count(*) FROM outbox_messages)")
+
+
+# Adds 300 messages of one age and 200 of another, then moves the consumer group past them. One script, so the
+# worker never receives them; ENTRIESREAD keeps the group's lag (consumer_lag) correct.
+SEED_OLD_MESSAGES = """
+for i = 1, 300 do redis.call('XADD', KEYS[1], ARGV[2] .. '-' .. i, 'data', 'expired') end
+for i = 1, 200 do redis.call('XADD', KEYS[1], ARGV[3] .. '-' .. i, 'data', 'retained') end
+return redis.call('XGROUP', 'SETID', KEYS[1], ARGV[1], '$', 'ENTRIESREAD', 500)
+"""
+
+
+def scenario_old_messages_are_trimmed() -> None:
+    """Publishing removes messages older than 7 days (streamTTL in pubsub.yaml) and keeps newer ones.
+
+    Must run first: Redis accepts no id older than the newest one in the stream. Several hundred messages,
+    because Redis only removes whole blocks of 100; a single one would share its block with the new message
+    and stay whatever the TTL.
+    """
+    topic, group = "transaction.analysis-requested.v1", "anomaly-worker"
+    wait_until("the worker's consumer group", lambda: group in redis("XINFO", "GROUPS", topic), 60)
+    day, now = 24 * 60 * 60 * 1000, int(time.time() * 1000)
+    seeded = redis("EVAL", SEED_OLD_MESSAGES, "1", topic, group, str(now - 8 * day), str(now - 6 * day))
+    assert seeded == ["OK"], f"seeding old messages answered {seeded}"
+    assert redis("XLEN", topic) == ["500"]
+    assert consumer_lag(topic, group) == 0
+
+    transaction_id = register_transaction()
+    wait_until("the analysis", lambda: analysis_of(transaction_id), 60)
+
+    messages = redis("XRANGE", topic, "-", "+")
+    expired, retained = messages.count("expired"), messages.count("retained")
+    assert (expired, retained) == (0, 200), (
+        f"{expired} of 300 messages from 8 days ago and {retained} of 200 from 6 days ago are left; expected 0 and 200")
 
 
 def scenario_preview_answers_and_stores_nothing() -> None:
@@ -505,6 +539,7 @@ def scenario_duplicate_result() -> None:
 def main() -> int:
     keep = "--keep" in sys.argv
     scenarios = [
+        scenario_old_messages_are_trimmed,  # first: it adds messages with old ids
         scenario_preview_answers_and_stores_nothing,
         scenario_analysis_arrives,
         scenario_one_trace_end_to_end,
@@ -529,6 +564,7 @@ def main() -> int:
         if certs.returncode != 0:
             raise RuntimeError(f"scripts/dapr_certs.py failed: {certs.stdout}{certs.stderr}".strip())
         stack_started = True
+        compose("down", "-v", "--remove-orphans")  # what --keep or an interrupted run left behind
         compose("up", "-d", "--build")
         wait_until("the API", lambda: request("GET", f"/transactions/{uuid.uuid4()}")[0] == 404, 180)
 
