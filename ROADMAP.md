@@ -48,6 +48,7 @@ Not chosen: ULB Credit Card Fraud (real, but its features are PCA components wit
 Today profiles exist only as demo data (`DevelopmentDatabaseInitializer`).
 
 - A job computes a new profile version per account from its transactions (median amount, average daily transactions).
+- An account with no transactions in the period a profile covers gets no profile, not one with median 0: any amount would exceed limits that are multiples of 0.
 - For imported history, a profile version is computed as of each day, from earlier transactions only. Training joins each transaction with the version valid at its time; `Analysis:ProfileFreshnessLimit` (30 days) still decides when a profile is too old.
 
 **Done when:** profiles no longer come from the demo seed, and computing them again gives the same versions.
