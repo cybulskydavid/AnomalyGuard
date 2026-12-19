@@ -15,7 +15,7 @@ include:
 x-app-api-token: &app-api-token demo-app-api-token-not-for-production
 
 x-daprd: &daprd
-  image: daprio/daprd:1.19.1
+  image: daprio/daprd:1.19.3
   # A sidecar that cannot reach Redis while it starts exits with a fatal error, and nothing would start it
   # again. A sidecar stopped by hand (docker compose stop) stays stopped.
   restart: unless-stopped
@@ -114,7 +114,7 @@ services:
   # Invocation between them uses mTLS. The root and issuer certificates are created once by
   # scripts/dapr_certs.py (in dapr/certs, git-ignored); Sentry runs with your user id to read their key.
   sentry:
-    image: daprio/sentry:1.19.1
+    image: daprio/sentry:1.19.3
     command: ["./sentry", "--issuer-credentials", "/certs", "--config", "/config/config.yaml"]
     user: ${DAPR_CERTS_USER:?run python3 scripts/dapr_certs.py first}
     volumes:
