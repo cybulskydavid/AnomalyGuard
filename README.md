@@ -213,6 +213,7 @@ Invalid settings stop the app at startup. The pub/sub name `eventbus` must be th
 - The tenant comes from a plain header, and the public endpoints have no authentication. Not secure; demo only.
 - Retries stop after about a minute. Dead letters are recorded, but nothing processes them again, and they are deleted from `dead_letters` after 30 days. Redis Streams keep their messages, the dead-letter streams included, until trimmed by hand: the broker has no retention of its own here.
 - A transaction arriving late does not update contexts already stored.
+- An account without a profile can never be flagged as an anomaly: only the velocity rule works without one, and an anomaly needs two rules.
 - In self-hosted mode Sentry signs a certificate for any app id it is asked for. The access control therefore stops callers without a certificate or with another app id, not one that claims to be `anomaly-api` (measured: it got the worker's answer). On Kubernetes, Sentry checks the pod's service account.
 - **One currency per account is assumed.** Profile statistics have no currency, so an account paying in several currencies would be compared with a mixed baseline. Amounts are not converted; normalising them (e.g. to USD) or keeping statistics per currency is left for later.
 
