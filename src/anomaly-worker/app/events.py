@@ -6,7 +6,6 @@ message: SUCCESS removes it, RETRY redelivers it later, DROP discards it (to the
 """
 
 import logging
-from decimal import DecimalException
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
@@ -70,17 +69,7 @@ async def analysis_requested(request: Request) -> dict:
         )
         return DROP
 
-    try:
-        prediction = predict(features_of(message))
-    except DecimalException as error:
-        # Valid by the contract, but beyond what Decimal arithmetic can hold (a median with a million digits
-        # overflows when the rules multiply it). Like an unreadable body, it would fail with a 500 on every
-        # redelivery.
-        logger.warning(
-            "Dropping analysis %s: its amounts cannot be scored (%s)", message.analysis_id, type(error).__name__
-        )
-        return DROP
-
+    prediction = predict(features_of(message))
     result = TransactionAnalyzedV1(
         event_id=uuid4(),
         analysis_id=message.analysis_id,  # the same id on every redelivery

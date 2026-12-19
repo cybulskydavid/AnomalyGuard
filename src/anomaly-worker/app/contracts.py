@@ -8,10 +8,10 @@ tests on both sides.
 import re
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 ANALYSIS_REQUESTED_TOPIC = "transaction.analysis-requested.v1"
@@ -25,7 +25,8 @@ class Contract(BaseModel):
 
 # The constraints repeat what the .NET API guarantees for the data it sends (see the domain model).
 # A message that breaks them was not produced by that code, so it is rejected instead of scored.
-NonNegativeInt = Annotated[int, Field(ge=0)]
+# Strict: a count sent as text, as 3.0 or as true is a mistake of the sender, not a number.
+Count = Annotated[int, Field(ge=0, strict=True)]
 
 _DECIMAL_STRING = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
@@ -43,10 +44,20 @@ def _exact_money(value: object) -> object:
 
 
 Money = Annotated[Decimal, BeforeValidator(_exact_money)]
+# Transaction.MaxAmount in the API; the profile statistics share it. The rules multiply these amounts, and up to
+# this limit Decimal's 28 digits hold every product exactly; beyond it they round the limit of a rule.
+MAX_AMOUNT = Decimal("9999999999999999.99")
 # Every money value has at most two decimal places: payment amounts, sums and profile statistics alike.
-PaymentAmount = Annotated[Money, Field(gt=0, decimal_places=2)]
-NonNegativeAmount = Annotated[Money, Field(ge=0, decimal_places=2)]
+PaymentAmount = Annotated[Money, Field(gt=0, le=MAX_AMOUNT, decimal_places=2)]
+AmountStatistic = Annotated[Money, Field(ge=0, le=MAX_AMOUNT, decimal_places=2)]
+AmountSum = Annotated[Money, Field(ge=0, decimal_places=2)]  # of several payments, so it may exceed the limit
 CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
+
+
+def _check_windows(*counts: int) -> None:
+    """Takes the counts from the shortest window to the longest: each window contains the ones before it."""
+    if list(counts) != sorted(counts):
+        raise ValueError("a transaction count cannot exceed the count of a longer window")
 
 
 class TransactionData(Contract):
@@ -59,20 +70,25 @@ class TransactionData(Contract):
 
 class ContextData(Contract):
     schema_version: Literal[1]  # the snapshot fields below are version 1; a new version needs new code
-    transactions_last5_minutes: NonNegativeInt
-    transactions_last_hour: NonNegativeInt
-    transactions_last24_hours: NonNegativeInt
-    amount_spent_today_same_currency: NonNegativeAmount
+    transactions_last5_minutes: Count
+    transactions_last_hour: Count
+    transactions_last24_hours: Count
+    amount_spent_today_same_currency: AmountSum
     minutes_since_last_transaction: Annotated[float, Field(ge=0)] | None
     is_new_merchant: bool
     calculated_at: datetime
+
+    @model_validator(mode="after")
+    def check_windows(self) -> Self:
+        _check_windows(self.transactions_last5_minutes, self.transactions_last_hour, self.transactions_last24_hours)
+        return self
 
 
 class ProfileData(Contract):
     profile_id: UUID
     version: Annotated[int, Field(ge=1)]
-    median_amount: NonNegativeAmount
-    average_amount: NonNegativeAmount
+    median_amount: AmountStatistic
+    average_amount: AmountStatistic
     average_daily_transactions: Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -117,7 +133,7 @@ class TransactionAnalyzedV1(Contract):
 
 
 class PreviewProfile(Contract):
-    median_amount: NonNegativeAmount
+    median_amount: AmountStatistic
     average_daily_transactions: Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -126,10 +142,15 @@ class AnalysisPreviewRequest(Contract):
 
     amount: PaymentAmount
     currency: CurrencyCode
-    transactions_last5_minutes: NonNegativeInt
-    transactions_last24_hours: NonNegativeInt
+    transactions_last5_minutes: Count
+    transactions_last24_hours: Count
     is_new_merchant: bool
     profile: PreviewProfile | None = None  # None: score as a cold start
+
+    @model_validator(mode="after")
+    def check_windows(self) -> Self:
+        _check_windows(self.transactions_last5_minutes, self.transactions_last24_hours)
+        return self
 
 
 class AnalysisPreviewResponse(Contract):

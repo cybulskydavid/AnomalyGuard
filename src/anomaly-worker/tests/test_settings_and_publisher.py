@@ -29,13 +29,24 @@ def test_unset_variables_keep_the_defaults(monkeypatch):
 
 @pytest.mark.parametrize(
     ("name", "value"),
-    [("DAPR_HTTP_ENDPOINT", "localhost:3500"), ("PUBSUB_NAME", " "), ("PUBLISH_TIMEOUT_SECONDS", "0")],
+    [
+        ("DAPR_HTTP_ENDPOINT", "localhost:3500"),
+        ("PUBSUB_NAME", " "),
+        ("PUBLISH_TIMEOUT_SECONDS", "0"),
+        ("PUBLISH_TIMEOUT_SECONDS", "nan"),
+        ("PUBLISH_TIMEOUT_SECONDS", "inf"),
+    ],
 )
 def test_invalid_setting_fails_at_startup(monkeypatch, name, value):
     monkeypatch.setenv(name, value)
 
     with pytest.raises(ValueError):
         Settings.from_env()
+
+
+def test_invalid_setting_passed_in_code_fails_too():
+    with pytest.raises(ValueError, match="PUBLISH_TIMEOUT_SECONDS"):
+        Settings(publish_timeout_seconds=float("nan"))
 
 
 def publish_with(handler) -> None:

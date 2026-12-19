@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from fastapi import FastAPI
 
 from app import events, preview
+from app.errors import add_error_handlers
 from app.publisher import DaprPublisher, Publisher
 from app.settings import Settings
 from app.tracing import configure_tracing
@@ -43,6 +44,7 @@ def create_app(
     app.state.settings = settings
     app.include_router(events.router)
     app.include_router(preview.router)
+    add_error_handlers(app)
     configure_tracing(app)
 
     @app.get("/healthz")
