@@ -1,0 +1,74 @@
+# Weekly pull requests with newer versions of the dependencies. Minor and patch updates of one ecosystem
+# come together in one pull request; a major update gets its own, unless it is ignored below.
+version: 2
+
+updates:
+  # API and integration tests, plus the local tools in dotnet-tools.json.
+  - package-ecosystem: nuget
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      # OpenTelemetry packages are released together, so they are updated together.
+      opentelemetry:
+        patterns: ["OpenTelemetry*"]
+      nuget-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+    ignore:
+      # These follow the .NET version of the projects (net10.0); a new major comes with a framework upgrade.
+      - dependency-name: "Microsoft.AspNetCore.*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Microsoft.EntityFrameworkCore*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "Npgsql.EntityFrameworkCore.PostgreSQL"
+        update-types: ["version-update:semver-major"]
+
+  # Worker (pyproject.toml and uv.lock).
+  - package-ecosystem: uv
+    directory: /src/anomaly-worker
+    schedule:
+      interval: weekly
+    groups:
+      opentelemetry:
+        patterns: ["opentelemetry-*"]
+      python-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions-minor-patch:
+        patterns: ["*"]
+        update-types: [minor, patch]
+
+  # Base images of the two Dockerfiles.
+  - package-ecosystem: docker
+    directories:
+      - /src/AnomalyGuard.Api
+      - /src/anomaly-worker
+    schedule:
+      interval: weekly
+    ignore:
+      # A new .NET or Python version is a deliberate upgrade of the code and CI, not only of the image.
+      - dependency-name: "dotnet/*"
+        update-types: ["version-update:semver-major"]
+      - dependency-name: "python"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+
+  # Images in compose.yaml. postgres.yaml is not read: Dependabot only picks up files named "*compose*".
+  - package-ecosystem: docker-compose
+    directory: /infrastructure
+    schedule:
+      interval: weekly
+    groups:
+      # The sidecar and Sentry must run the same Dapr version.
+      dapr:
+        patterns: ["daprio/*"]
+    ignore:
+      # A new Redis major can change the format of the data already on the volume.
+      - dependency-name: "redis"
+        update-types: ["version-update:semver-major"]
