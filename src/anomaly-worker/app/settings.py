@@ -26,9 +26,7 @@ class Settings:
         settings = cls(
             dapr_http_endpoint=os.environ.get("DAPR_HTTP_ENDPOINT", defaults.dapr_http_endpoint),
             pubsub_name=os.environ.get("PUBSUB_NAME", defaults.pubsub_name),
-            publish_timeout_seconds=float(
-                os.environ.get("PUBLISH_TIMEOUT_SECONDS", defaults.publish_timeout_seconds)
-            ),
+            publish_timeout_seconds=float(os.environ.get("PUBLISH_TIMEOUT_SECONDS", defaults.publish_timeout_seconds)),
             app_api_token=os.environ.get("APP_API_TOKEN") or None,
         )
         settings.validate()
