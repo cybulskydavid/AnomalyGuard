@@ -1,0 +1,18 @@
+# Ruff for all Python in the repository: the worker, scripts/ and the end-to-end test.
+# Its version is locked in src/anomaly-worker/uv.lock.
+line-length = 120
+target-version = "py312"
+# Where the worker's own package (app) is, so that its imports are not sorted as third-party.
+src = ["src/anomaly-worker"]
+
+[lint]
+# pycodestyle and Pyflakes errors, import order, likely bugs (bugbear), outdated syntax (pyupgrade).
+select = ["E4", "E7", "E9", "F", "I", "B", "UP"]
+
+[lint.per-file-ignores]
+# Lambdas in loops are called by wait_until before the next iteration, so the loop variable cannot change.
+"tests/e2e/run_e2e.py" = ["B023"]
+
+[format]
+# Formatted by hand: the formatter would put every argument of their docker commands on a line of its own.
+exclude = ["scripts/*.py", "tests/e2e/*.py"]

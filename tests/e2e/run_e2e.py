@@ -120,7 +120,7 @@ def consumer_lag(topic: str, group: str) -> int:
     """Messages in the stream that the consumer group has not read yet."""
     lines = redis("XINFO", "GROUPS", topic)
     groups, current = [], {}
-    for name, value in zip(lines[::2], lines[1::2]):
+    for name, value in zip(lines[::2], lines[1::2], strict=False):
         if name == "name" and current:
             groups.append(current)
             current = {}

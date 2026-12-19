@@ -1,0 +1,3 @@
+# LF everywhere, also in working copies on Windows: the scripts and configuration files are mounted into or
+# copied to Linux containers, and no tool sees a file as changed only because of its line endings.
+* text=auto eol=lf

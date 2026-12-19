@@ -14,8 +14,8 @@ from pydantic import ValidationError
 from app.contracts import ANALYSIS_REQUESTED_TOPIC, AnalysisRequestedV1, ResultData, TransactionAnalyzedV1
 from app.inference import FEATURE_SCHEMA_VERSION, MODEL_VERSION, Baseline, Features, predict
 from app.json_body import ExactJsonRoute
-from app.sidecar_auth import require_sidecar
 from app.publisher import PublishError
+from app.sidecar_auth import require_sidecar
 
 logger = logging.getLogger("anomaly_worker.events")
 # Numbers read exactly (app.json_body); only the sidecar may call (app.sidecar_auth).
