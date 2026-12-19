@@ -43,7 +43,7 @@ public sealed class CreateTransactionHandler(
         if (account.Status != AccountStatus.Active)
             return new CreateTransactionResult.AccountNotActive();
 
-        var occurredAt = command.OccurredAt.ToUniversalTime();
+        var occurredAt = Transaction.AtStoredPrecision(command.OccurredAt.ToUniversalTime());
         // Taken while holding the lock, so ReceivedAt follows the order in which transactions were registered.
         var receivedAt = timeProvider.GetUtcNow();
 

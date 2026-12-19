@@ -30,7 +30,10 @@ public sealed class Transaction
     public string MerchantId { get; private set; } = null!;
     public string? MerchantCategory { get; private set; }
 
-    /// <summary>When the payment happened according to the source system (UTC). Defines its place in the account history.</summary>
+    /// <summary>
+    /// When the payment happened according to the source system (UTC, whole microseconds). Defines its place in
+    /// the account history.
+    /// </summary>
     public DateTimeOffset OccurredAt { get; private set; }
 
     /// <summary>When AnomalyGuard accepted the transaction (UTC).</summary>
@@ -40,6 +43,14 @@ public sealed class Transaction
     public TransactionContext Context { get; private set; } = null!;
 
     private Transaction() { } // EF Core
+
+    /// <summary>
+    /// Cuts a time to whole microseconds, the precision PostgreSQL stores; .NET's is ten times finer. The
+    /// context is then calculated with the time that is stored, and the last tick of the year 9999 is an
+    /// ordinary time: Npgsql writes <see cref="DateTimeOffset.MaxValue"/> as "infinity".
+    /// </summary>
+    public static DateTimeOffset AtStoredPrecision(DateTimeOffset time) =>
+        time.AddTicks(-(time.Ticks % TimeSpan.TicksPerMicrosecond));
 
     /// <summary>Creates a transaction with a new time-ordered id. Timestamps are normalised to UTC.</summary>
     /// <exception cref="DomainException">An invariant described on the properties is violated.</exception>
@@ -79,7 +90,7 @@ public sealed class Transaction
             Currency = currency,
             MerchantId = Guard.RequiredText(merchantId, nameof(MerchantId)),
             MerchantCategory = Guard.OptionalText(merchantCategory, nameof(MerchantCategory)),
-            OccurredAt = Guard.NotDefault(occurredAt, nameof(OccurredAt)).ToUniversalTime(),
+            OccurredAt = AtStoredPrecision(Guard.NotDefault(occurredAt, nameof(OccurredAt)).ToUniversalTime()),
             ReceivedAt = Guard.NotDefault(receivedAt, nameof(ReceivedAt)).ToUniversalTime(),
             Context = context
         };

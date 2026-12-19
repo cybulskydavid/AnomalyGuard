@@ -494,6 +494,19 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Equal(Noon, stored.OccurredAt);
     }
 
+    [Fact]
+    public async Task Last_moment_of_the_calendar_is_not_stored_as_infinity()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await PostWithOccurredAtAsync(tenantId, accountId, "9999-12-31T23:59:59.9999999Z");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.True(await factory.WithDbContextAsync(db => db.Database
+            .SqlQuery<bool>($"SELECT isfinite(occurred_at) AS \"Value\" FROM transactions WHERE account_id = {accountId}")
+            .SingleAsync()));
+    }
+
     private Task<HttpResponseMessage> PostWithOccurredAtAsync(Guid tenantId, Guid accountId, string occurredAt)
     {
         var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!;
