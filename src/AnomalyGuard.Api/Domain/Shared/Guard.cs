@@ -15,7 +15,7 @@ internal static class Guard
     public static DateTimeOffset NotDefault(DateTimeOffset value, string name) =>
         value == default ? throw new DomainException($"{name} is required.") : value;
 
-    /// <summary>Rejects blank text and text longer than <paramref name="maxLength"/>.</summary>
+    /// <summary>Rejects blank text and whatever <see cref="OptionalText"/> rejects.</summary>
     public static string RequiredText(string? value, string name, int maxLength = MaxTextLength)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -24,11 +24,17 @@ internal static class Guard
         return OptionalText(value, name, maxLength)!;
     }
 
-    /// <summary>Treats blank text as absent (null) and rejects text longer than <paramref name="maxLength"/>.</summary>
+    /// <summary>
+    /// Treats blank text as absent (null). Rejects text longer than <paramref name="maxLength"/> or with a NUL
+    /// character, which PostgreSQL's text cannot hold.
+    /// </summary>
     public static string? OptionalText(string? value, string name, int maxLength = MaxTextLength)
     {
         if (string.IsNullOrWhiteSpace(value))
             return null;
+
+        if (value.Contains('\0'))
+            throw new DomainException($"{name} must not contain a NUL character.");
 
         return value.Length > maxLength
             ? throw new DomainException($"{name} must be at most {maxLength} characters long.")

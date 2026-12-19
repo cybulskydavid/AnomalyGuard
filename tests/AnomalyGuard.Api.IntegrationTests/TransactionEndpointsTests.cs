@@ -423,6 +423,24 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Equal(0, await CountTransactionsAsync(accountId));
     }
 
+    [Theory]
+    [InlineData("externalTransactionId", "ExternalTransactionId")]
+    [InlineData("merchantId", "MerchantId")] // also used in the history query, before the transaction is created
+    [InlineData("merchantCategory", "MerchantCategory")]
+    public async Task Text_with_a_nul_character_is_rejected_instead_of_failing_in_the_database(string field, string name)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!;
+        request[field] = "a\0b";
+
+        var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal($"{name} must not contain a NUL character.", problem.GetProperty("detail").GetString());
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
     [Fact]
     public async Task Missing_occurred_at_is_rejected()
     {

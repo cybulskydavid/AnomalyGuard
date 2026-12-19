@@ -47,18 +47,19 @@ public sealed class CreateTransactionHandler(
         // Taken while holding the lock, so ReceivedAt follows the order in which transactions were registered.
         var receivedAt = timeProvider.GetUtcNow();
 
-        var history = await transactions.GetHistoryBeforeAsync(
-            account.Id, occurredAt, command.MerchantId, cancellationToken);
-
         Transaction transaction;
         try
         {
+            // Checked here as well as in Transaction.Create: the history query already sends it to the database.
+            var merchantId = Guard.RequiredText(command.MerchantId, nameof(Transaction.MerchantId));
+            var history = await transactions.GetHistoryBeforeAsync(account.Id, occurredAt, merchantId, cancellationToken);
+
             transaction = Transaction.Create(
                 account.Id,
                 command.ExternalTransactionId,
                 command.Amount,
                 command.Currency,
-                command.MerchantId,
+                merchantId,
                 command.MerchantCategory,
                 occurredAt,
                 receivedAt,
