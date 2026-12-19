@@ -97,7 +97,7 @@ services:
   # already marked as published was gone. No guarantee with everysec: while a flush to disk is still running,
   # Redis may hold new writes in its own memory for up to about 2 s and acknowledge them meanwhile, so a killed
   # process can lose them (more readily on a slow disk), and a crash of the host the last second. "always" would
-  # close both at a cost in throughput. Streams are not trimmed: acknowledged messages stay until XTRIM.
+  # close both at a cost in throughput. Acknowledging does not remove a message; streamTTL in pubsub.yaml does.
   # Durability is the broker's configuration; Dapr only hands the message over.
   redis:
     image: redis:7-alpine
