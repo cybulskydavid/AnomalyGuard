@@ -2,7 +2,7 @@
 
 Plain request/response: the caller waits for the answer. Nothing is stored or published, so calling it
 twice is harmless. It uses the same scoring as the Pub/Sub adapter; only the transport differs. An
-invalid body gets FastAPI's 422.
+invalid body gets a 422 (app.errors).
 """
 
 import logging

@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from tests.support import load_contract
@@ -52,6 +54,29 @@ def test_invalid_preview_request_is_rejected(client, change):
     change(request)
 
     assert client.post(ROUTE, json=request).status_code == 422
+
+
+@pytest.mark.parametrize(
+    ("field", "literal"),
+    [
+        # Each is valid JSON that cannot be written into an answer, or only very slowly.
+        pytest.param("averageDailyTransactions", "1e5000", id="beyond a float"),
+        pytest.param("averageDailyTransactions", "1" * 400 + ".5", id="beyond a float, without an exponent"),
+        pytest.param("currency", r'"\ud800AB"', id="lone surrogate"),
+    ],
+)
+def test_rejected_value_is_named_but_not_sent_back(client, field, literal):
+    body = json.dumps(load_contract("analysis-preview.request.json"))
+    original = {"averageDailyTransactions": "3.2", "currency": '"PLN"'}[field]
+    assert body.count(f'"{field}": {original}') == 1
+    body = body.replace(f'"{field}": {original}', f'"{field}": {literal}')
+
+    response = client.post(ROUTE, content=body, headers={"Content-Type": "application/json"})
+
+    assert response.status_code == 422
+    (problem,) = response.json()["detail"]
+    assert problem["loc"][-1] == field
+    assert problem.keys() == {"type", "loc", "msg"}
 
 
 def test_median_too_large_to_score_is_rejected(client):
