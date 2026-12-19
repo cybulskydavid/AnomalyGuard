@@ -125,7 +125,7 @@ services:
   # Trace backend (in memory: traces are gone after a restart). Receives OTLP on 4318 from the sidecars
   # (dapr/config/api.yaml and worker.yaml) and from the apps (OTEL_* variables above); UI on http://localhost:16686.
   jaeger:
-    image: jaegertracing/jaeger:2.22.0
+    image: jaegertracing/jaeger:2.23.0
     ports:
       - "127.0.0.1:16686:16686"
 
