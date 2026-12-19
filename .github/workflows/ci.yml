@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
 
 # A newer push to a pull request cancels the run that is still in progress. Every other run gets a group of
-# its own, so that each commit on main keeps a complete result. Turning off only the cancelling would not be
+# its own, so that each push to main keeps a complete result. Turning off only the cancelling would not be
 # enough: a group holds a single waiting run, and a newer one replaces it.
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.run_id }}
