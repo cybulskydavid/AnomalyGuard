@@ -42,6 +42,11 @@ def compose(*args: str) -> str:
     return result.stdout
 
 
+def sidecar_image() -> str:
+    """The image of the stack's own sidecars (compose.yaml), for those that a scenario starts itself."""
+    return json.loads(compose("config", "--format", "json"))["services"]["anomaly-worker-dapr"]["image"]
+
+
 def wait_until(description: str, condition, timeout_seconds: float):
     """Polls `condition` until it returns something truthy, which is returned; fails after the timeout."""
     deadline = time.monotonic() + timeout_seconds
@@ -290,7 +295,7 @@ def scenario_only_the_api_may_invoke_the_worker() -> None:
     subprocess.run([
         "docker", "run", "-d", "--name", intruder, "--network", "anomaly-guard-e2e_default",
         "-e", f"DAPR_TRUST_ANCHORS={(ROOT / 'infrastructure/dapr/certs/ca.crt').read_text()}",
-        "daprio/daprd:1.19.1", "./daprd", "--app-id", "intruder", "--dapr-http-port", "3500",
+        sidecar_image(), "./daprd", "--app-id", "intruder", "--dapr-http-port", "3500",
         "--enable-mtls", "--sentry-address", "sentry:50001",
     ], capture_output=True, check=True)
     try:
@@ -392,7 +397,7 @@ def scenario_preview_retries_a_transient_failure() -> None:
             "docker", "run", "-d", "--name", sidecar, "--network", f"container:{worker}",
             "-e", f"DAPR_TRUST_ANCHORS={(ROOT / 'infrastructure/dapr/certs/ca.crt').read_text()}",
             "-v", f"{ROOT / 'infrastructure/dapr/config'}:/config:ro",
-            "daprio/daprd:1.19.1", "./daprd", "--app-id", "anomaly-worker", "--app-port", "8001",
+            sidecar_image(), "./daprd", "--app-id", "anomaly-worker", "--app-port", "8001",
             "--dapr-http-port", "3500", "--enable-mtls", "--sentry-address", "sentry:50001", "--config", "/config/worker.yaml",
         ], capture_output=True, check=True)
 
