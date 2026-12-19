@@ -6,13 +6,25 @@ message: SUCCESS removes it, RETRY redelivers it later, DROP discards it (to the
 """
 
 import logging
+from decimal import DecimalException
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, Request
 from pydantic import ValidationError
 
-from app.contracts import ANALYSIS_REQUESTED_TOPIC, AnalysisRequestedV1, ResultData, TransactionAnalyzedV1
-from app.inference import FEATURE_SCHEMA_VERSION, MODEL_VERSION, Baseline, Features, predict
+from app.contracts import (
+    ANALYSIS_REQUESTED_TOPIC,
+    AnalysisRequestedV1,
+    ResultData,
+    TransactionAnalyzedV1,
+)
+from app.inference import (
+    FEATURE_SCHEMA_VERSION,
+    MODEL_VERSION,
+    Baseline,
+    Features,
+    predict,
+)
 from app.json_body import ExactJsonRoute
 from app.publisher import PublishError
 from app.sidecar_auth import require_sidecar
@@ -58,7 +70,16 @@ async def analysis_requested(request: Request) -> dict:
         )
         return DROP
 
-    prediction = predict(features_of(message))
+    try:
+        prediction = predict(features_of(message))
+    except DecimalException as error:
+        # Valid by the contract, but beyond what Decimal arithmetic can hold (a median with a million digits
+        # overflows when the rules multiply it). Like an unreadable body, it would fail with a 500 on every
+        # redelivery.
+        logger.warning(
+            "Dropping analysis %s: its amounts cannot be scored (%s)", message.analysis_id, type(error).__name__
+        )
+        return DROP
 
     result = TransactionAnalyzedV1(
         event_id=uuid4(),
