@@ -381,6 +381,28 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Equal("date-time", occurredAt.GetProperty("format").GetString());
     }
 
+    [Fact]
+    public async Task OpenApi_matches_what_the_endpoints_accept_and_answer()
+    {
+        var document = await factory.CreateClient().GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+        var schemas = document.GetProperty("components").GetProperty("schemas");
+
+        var required = schemas.GetProperty("CreateTransactionCommand").GetProperty("required")
+            .EnumerateArray().Select(name => name.GetString()).ToArray();
+        Assert.Contains("occurredAt", required);
+        Assert.DoesNotContain("merchantCategory", required);
+
+        // tests/contracts/analysis-preview.request.json sends its amounts as strings.
+        var previewAmount = schemas.GetProperty("PreviewAnalysisRequest").GetProperty("properties").GetProperty("amount");
+        var median = schemas.GetProperty("ProfileData").GetProperty("properties").GetProperty("medianAmount");
+        foreach (var amount in new[] { previewAmount, median })
+            Assert.Equal(["number", "string"], amount.GetProperty("type").EnumerateArray().Select(type => type.GetString()).Order());
+
+        Assert.Contains(document.GetProperty("paths").EnumerateObject(), path =>
+            path.Name.TrimEnd('/') == "/transactions"
+            && path.Value.GetProperty("post").GetProperty("responses").TryGetProperty("415", out _));
+    }
+
     [Theory]
     [InlineData("123e-2")]
     [InlineData("1.2300e0")]
@@ -481,9 +503,11 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
     [Theory]
     [InlineData("2026-11-10T12:00:00")] // read in the server's time zone by default
     [InlineData("2026-11-10T12:00")]
+    [InlineData("2026-11-10T12:00Z")]      // no seconds, and
+    [InlineData("2026-11-10T13:00:00+01")] // no minutes of the offset: not a date-time of RFC 3339
     [InlineData("2026-11-10")]
     [InlineData("noon")]
-    public async Task Occurred_at_without_an_offset_is_rejected(string occurredAt)
+    public async Task Occurred_at_that_is_not_a_complete_date_time_is_rejected(string occurredAt)
     {
         var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
 

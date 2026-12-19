@@ -1,4 +1,5 @@
 using AnomalyGuard.Api.Application;
+using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 using AnomalyGuard.Api.Infrastructure;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Infrastructure.Serialization;
@@ -26,7 +27,11 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document,
     // anything. It is a JSON number; "decimal" (not the default "double") says that it is read exactly.
     if (context.JsonTypeInfo.Type == typeof(decimal))
     {
-        schema.Type = JsonSchemaType.Number;
+        // The preview speaks the contract between the services, which writes money as a string.
+        schema.Type = context.JsonPropertyInfo?.DeclaringType is { } owner
+                      && (owner == typeof(PreviewAnalysisRequest) || owner == typeof(PreviewAnalysisRequest.ProfileData))
+            ? JsonSchemaType.Number | JsonSchemaType.String
+            : JsonSchemaType.Number;
         schema.Format = "decimal";
     }
 
