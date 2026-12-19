@@ -57,6 +57,7 @@ builder.Services.AddTracing(builder.Configuration);
 var app = builder.Build();
 
 app.UseErrorResponses();
+app.UseJsonContentTypeCheck();
 
 if (app.Environment.IsDevelopment())
 {

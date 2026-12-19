@@ -137,6 +137,18 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
         (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString()!;
 
     [Fact]
+    public async Task Charset_may_be_in_quotes()
+    {
+        var content = new StringContent(ContractRequest().ToJsonString());
+        content.Headers.Remove("Content-Type");
+        content.Headers.TryAddWithoutValidation("Content-Type", "application/json; charset=\"utf-8\"");
+
+        var response = await factory.CreateClient().PostAsync(Route, content);
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+    }
+
+    [Fact]
     public async Task Request_without_a_profile_is_scored_as_a_cold_start()
     {
         var request = ContractRequest();

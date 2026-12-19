@@ -78,6 +78,24 @@ public sealed class ErrorResponseTests(AnomalyGuardApiFactory factory) : IClassF
         Assert.DoesNotContain(Secret, await response.Content.ReadAsStringAsync());
     }
 
+    [Theory]
+    [InlineData("/transactions", null)]
+    [InlineData("/transactions", "application/json; charset=nope")]
+    [InlineData("/transactions", "application/json; charset=utf-7")] // known to .NET, which refuses it
+    [InlineData("/analysis/preview", null)]
+    [InlineData("/analysis/preview", "application/json; charset=nope")]
+    [InlineData("/analysis/preview", "application/json; charset=utf-7")]
+    public async Task Body_not_declared_as_readable_json_gives_415(string route, string? contentType)
+    {
+        using var app = In("Production");
+        var content = new StringContent(File.ReadAllText("contracts/analysis-preview.request.json"));
+        content.Headers.Remove("Content-Type");
+        if (contentType is not null)
+            content.Headers.TryAddWithoutValidation("Content-Type", contentType);
+
+        await DetailAsync(await app.CreateClient().PostAsync(route, content), HttpStatusCode.UnsupportedMediaType);
+    }
+
     [Fact]
     public async Task Errors_of_the_routing_have_a_body()
     {
