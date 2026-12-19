@@ -3,6 +3,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using AnomalyGuard.Api.Application.Abstractions.Persistence;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using Microsoft.AspNetCore.TestHost;
@@ -270,6 +271,75 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
     }
 
     [Fact]
+    public async Task Suspended_tenant_is_told_so_when_it_writes_to_its_own_account()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        await factory.SuspendTenantAsync(tenantId);
+
+        var write = await factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", Request(accountId, Noon));
+
+        Assert.Equal(HttpStatusCode.Forbidden, write.StatusCode);
+        var problem = await write.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Tenant is suspended.", problem.GetProperty("title").GetString());
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Fact]
+    public async Task Tenant_reactivated_right_after_the_refusal_is_still_told_about_the_suspension()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        await factory.SuspendTenantAsync(tenantId);
+        using var host = factory.WithWebHostBuilder(b => b.ConfigureTestServices(services =>
+            services.AddScoped<IAccountRepository>(provider => new AccountRepositoryWithChangeAfterRefusal(
+                ActivatorUtilities.CreateInstance<AccountRepository>(provider),
+                () => factory.ReactivateTenantAsync(tenantId)))));
+        var client = host.CreateClient();
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", tenantId.ToString());
+
+        var refused = await client.PostAsJsonAsync("/transactions", Request(accountId, Noon));
+
+        Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+        await PostOkAsync(client, Request(accountId, Noon)); // it really was reactivated in between
+    }
+
+    [Fact]
+    public async Task Suspended_tenant_cannot_tell_a_foreign_account_from_an_unknown_one()
+    {
+        var (tenantId, _) = await factory.CreateTenantWithAccountAsync();
+        var (_, foreignAccountId) = await factory.CreateTenantWithAccountAsync();
+        await factory.SuspendTenantAsync(tenantId);
+        var client = factory.CreateClientFor(tenantId);
+
+        var foreign = await client.PostAsJsonAsync("/transactions", Request(foreignAccountId, Noon));
+        var unknown = await client.PostAsJsonAsync("/transactions", Request(Guid.NewGuid(), Noon));
+
+        Assert.Equal(HttpStatusCode.NotFound, foreign.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, unknown.StatusCode);
+        Assert.Equal(await ProblemWithoutTraceIdAsync(unknown), await ProblemWithoutTraceIdAsync(foreign));
+
+        static async Task<string> ProblemWithoutTraceIdAsync(HttpResponseMessage response)
+        {
+            var problem = (await response.Content.ReadFromJsonAsync<JsonObject>())!;
+            problem.Remove("traceId");
+            return problem.ToJsonString();
+        }
+    }
+
+    [Fact]
+    public async Task Suspension_of_the_owner_is_not_revealed_to_another_tenant()
+    {
+        var (ownerTenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var (intruderTenantId, _) = await factory.CreateTenantWithAccountAsync();
+        await factory.SuspendTenantAsync(ownerTenantId);
+
+        var write = await factory.CreateClientFor(intruderTenantId)
+            .PostAsJsonAsync("/transactions", Request(accountId, Noon));
+
+        Assert.Equal(HttpStatusCode.NotFound, write.StatusCode);
+    }
+
+    [Fact]
     public async Task Missing_tenant_header_is_unauthorized()
     {
         var (_, accountId) = await factory.CreateTenantWithAccountAsync();
@@ -398,9 +468,10 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         foreach (var amount in new[] { previewAmount, median })
             Assert.Equal(["number", "string"], amount.GetProperty("type").EnumerateArray().Select(type => type.GetString()).Order());
 
-        Assert.Contains(document.GetProperty("paths").EnumerateObject(), path =>
-            path.Name.TrimEnd('/') == "/transactions"
-            && path.Value.GetProperty("post").GetProperty("responses").TryGetProperty("415", out _));
+        foreach (var status in new[] { "403", "415" })
+            Assert.Contains(document.GetProperty("paths").EnumerateObject(), path =>
+                path.Name.TrimEnd('/') == "/transactions"
+                && path.Value.GetProperty("post").GetProperty("responses").TryGetProperty(status, out _));
     }
 
     [Theory]

@@ -10,6 +10,9 @@ public abstract record CreateTransactionResult
     /// <summary>Unknown account or an account of another tenant; deliberately indistinguishable.</summary>
     public sealed record AccountNotFound : CreateTransactionResult;
 
+    /// <summary>The account is the caller's own, but the caller is suspended and may only read.</summary>
+    public sealed record TenantSuspended : CreateTransactionResult;
+
     public sealed record AccountNotActive : CreateTransactionResult;
 
     public sealed record DuplicateExternalTransactionId : CreateTransactionResult;

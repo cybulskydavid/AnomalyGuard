@@ -28,11 +28,12 @@ public static class TransactionEndpoints
             .WithDescription(
                 "Stores an immutable transaction on an active account of the calling tenant, together with a " +
                 "context snapshot calculated from the account's earlier transactions, and requests its analysis " +
-                "asynchronously; the response does not wait for it. Returns 404 for an unknown " +
-                "account and for an account of another tenant, and 409 for a closed account or a repeated " +
+                "asynchronously; the response does not wait for it. Returns 403 for an account of the " +
+                "calling tenant while that tenant is suspended, 404 for an unknown account and for an account of another tenant, and 409 for a closed account or a repeated " +
                 "externalTransactionId.")
             .ProducesProblem(StatusCodes.Status400BadRequest)
             .ProducesProblem(StatusCodes.Status401Unauthorized)
+            .ProducesProblem(StatusCodes.Status403Forbidden)
             .ProducesProblem(StatusCodes.Status404NotFound)
             .ProducesProblem(StatusCodes.Status409Conflict)
             .ProducesProblem(StatusCodes.Status415UnsupportedMediaType);
@@ -43,7 +44,7 @@ public static class TransactionEndpoints
             .WithDescription(
                 "Returns the transaction with its context snapshot and its analysis, which stays null until the " +
                 "result has arrived. Returns 404 when the transaction does not exist or " +
-                "belongs to another tenant.")
+                "belongs to another tenant. A suspended tenant can still read its own transactions.")
             .ProducesProblem(StatusCodes.Status401Unauthorized)
             .ProducesProblem(StatusCodes.Status404NotFound);
 
@@ -69,6 +70,8 @@ public static class TransactionEndpoints
                 new { transactionId = created.TransactionId }),
             CreateTransactionResult.AccountNotFound => TypedResults.Problem(
                 statusCode: StatusCodes.Status404NotFound, title: "Account not found."),
+            CreateTransactionResult.TenantSuspended => TypedResults.Problem(
+                statusCode: StatusCodes.Status403Forbidden, title: "Tenant is suspended."),
             CreateTransactionResult.AccountNotActive => TypedResults.Problem(
                 statusCode: StatusCodes.Status409Conflict, title: "Account is not active."),
             CreateTransactionResult.DuplicateExternalTransactionId => TypedResults.Problem(

@@ -103,6 +103,8 @@ curl -i -X POST http://localhost:5261/transactions \
 
 Then `GET` the URL from the `Location` header with the same `X-Tenant-Id`. Its `analysis` is `null` for about a second, then filled in. This example is an anomaly: the amount is far above the account's usual one and the merchant is new.
 
+A suspended tenant can only read: it still gets its own transactions and their analyses, but registering one returns 403. A registration already under way when the tenant is suspended may still finish. There is no endpoint for suspending; the status is the `status` column of `tenants` (`Active` or `Suspended`).
+
 Preview, without registering anything (no tenant header needed, the features are given directly):
 
 ```bash

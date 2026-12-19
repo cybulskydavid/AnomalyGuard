@@ -33,6 +33,24 @@ public sealed class AccountRepositoryWithBarrier(IAccountRepository inner, TestB
         await barrier.SignalAndWaitAsync(cancellationToken);
         return await inner.LockForTenantAsync(accountId, tenantId, cancellationToken);
     }
+
+    public Task<bool> IsOwnedByTenantAsync(Guid accountId, Guid tenantId, CancellationToken cancellationToken) =>
+        inner.IsOwnedByTenantAsync(accountId, tenantId, cancellationToken);
+}
+
+/// <summary>Runs <paramref name="afterRefusal"/> right after an account was refused, before the reason is looked up.</summary>
+public sealed class AccountRepositoryWithChangeAfterRefusal(IAccountRepository inner, Func<Task> afterRefusal) : IAccountRepository
+{
+    public async Task<Account?> LockForTenantAsync(Guid accountId, Guid tenantId, CancellationToken cancellationToken)
+    {
+        var account = await inner.LockForTenantAsync(accountId, tenantId, cancellationToken);
+        if (account is null)
+            await afterRefusal();
+        return account;
+    }
+
+    public Task<bool> IsOwnedByTenantAsync(Guid accountId, Guid tenantId, CancellationToken cancellationToken) =>
+        inner.IsOwnedByTenantAsync(accountId, tenantId, cancellationToken);
 }
 
 /// <summary>

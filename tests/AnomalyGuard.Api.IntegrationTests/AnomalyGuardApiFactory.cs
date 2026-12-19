@@ -138,4 +138,13 @@ public sealed class AnomalyGuardApiFactory : WebApplicationFactory<Program>, IAs
 
         return (tenantId, accountId);
     }
+
+    /// <summary>Suspends the tenant the only way there is today: directly in the database.</summary>
+    public Task SuspendTenantAsync(Guid tenantId) => SetTenantStatusAsync(tenantId, TenantStatus.Suspended);
+
+    public Task ReactivateTenantAsync(Guid tenantId) => SetTenantStatusAsync(tenantId, TenantStatus.Active);
+
+    private Task SetTenantStatusAsync(Guid tenantId, TenantStatus status) =>
+        WithDbContextAsync(db => db.Tenants.Where(t => t.Id == tenantId)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(t => t.Status, status)));
 }

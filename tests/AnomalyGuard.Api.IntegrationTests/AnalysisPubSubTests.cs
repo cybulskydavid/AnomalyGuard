@@ -423,6 +423,23 @@ public sealed class AnalysisPubSubTests(AnomalyGuardApiFactory factory) : IClass
         Assert.Equal(0, await CountAnalysesAsync(transactionId));
     }
 
+    [Fact]
+    public async Task Tenant_suspended_before_the_result_arrives_can_still_read_the_transaction_and_its_analysis()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var transactionId = await RegisterAsync(tenantId, accountId);
+        var request = await factory.AnalysisRequestedFor(transactionId);
+        await factory.SuspendTenantAsync(tenantId);
+
+        Assert.Equal("SUCCESS", await DeliverAsync(ResultFor(request)));
+
+        var response = await factory.CreateClientFor(tenantId).GetAsync($"/transactions/{transactionId}");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(transactionId, body.GetProperty("id").GetGuid());
+        Assert.Equal("rules-v0", body.GetProperty("analysis").GetProperty("modelVersion").GetString());
+    }
+
     [Theory]
     [InlineData("not json")]
     [InlineData("""{"data": {"analysisId": 42}}""")]
