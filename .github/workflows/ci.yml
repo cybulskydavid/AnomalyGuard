@@ -18,6 +18,21 @@ permissions:
   contents: read
 
 jobs:
+  agent-setup:
+    name: Agent setup
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+
+      # Codex reads .agents/skills and Claude Code .claude/skills. Copies, because Git on Windows checks a symlink
+      # out as a text file by default.
+      - name: Compare the copies
+        run: diff -r .agents/skills .claude/skills
+
+      - name: Test the command guard
+        run: python3 -m unittest discover tests/agents
+
   build-and-test:
     name: Build and test
     runs-on: ubuntu-latest
