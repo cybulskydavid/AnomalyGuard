@@ -59,7 +59,7 @@ public sealed class ContractJsonTests
     [InlineData("12345678901234567890123456789")]     // 29 digits: not every 29-digit value fits, so none is read
     public void Amount_a_decimal_cannot_hold_exactly_is_rejected_instead_of_rounded(string literal)
     {
-        var error = Assert.Throws<JsonException>(() => Read(literal));
+        var error = Assert.ThrowsAny<JsonException>(() => Read(literal));
         Assert.Equal("$.medianAmount", error.Path);
     }
 
@@ -83,7 +83,7 @@ public sealed class ContractJsonTests
         if (accepted)
             Assert.Equal(Transaction.MaxAmount, read().MedianAmount);
         else
-            Assert.Throws<JsonException>(read);
+            Assert.ThrowsAny<JsonException>(read);
     }
 
     private sealed class Segment : ReadOnlySequenceSegment<byte>
@@ -108,7 +108,7 @@ public sealed class ContractJsonTests
     [InlineData("true")]
     public void Anything_but_a_plain_decimal_is_rejected(string literal)
     {
-        var error = Assert.Throws<JsonException>(() => Read(literal));
+        var error = Assert.ThrowsAny<JsonException>(() => Read(literal));
         Assert.Equal("$.medianAmount", error.Path);
     }
 }

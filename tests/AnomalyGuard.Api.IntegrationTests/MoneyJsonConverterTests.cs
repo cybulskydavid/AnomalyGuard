@@ -41,12 +41,12 @@ public sealed class MoneyJsonConverterTests
     public void Amount_a_decimal_cannot_hold_exactly_is_rejected_as_json(string literal)
     {
         // A JsonException, which the API answers with a 400; any other exception would be a 500.
-        Assert.Throws<JsonException>(() => Read(literal, PublicApi));
+        Assert.ThrowsAny<JsonException>(() => Read(literal, PublicApi));
     }
 
     [Fact]
     public void Contract_reads_no_exponent()
     {
-        Assert.Throws<JsonException>(() => Read("123e-2", ContractJson.Options));
+        Assert.ThrowsAny<JsonException>(() => Read("123e-2", ContractJson.Options));
     }
 }

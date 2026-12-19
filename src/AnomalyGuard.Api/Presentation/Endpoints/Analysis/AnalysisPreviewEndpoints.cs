@@ -23,11 +23,11 @@ public static partial class AnalysisPreviewEndpoints
                 "the profile may be left out (cold start). Returns 400 for missing or invalid features, 503 when " +
                 "the worker cannot be reached, fails or gives an answer that cannot be used, and 504 when it " +
                 "does not answer in time; the request is not queued for later.")
-            // Documents the body, and makes routing answer 415 (without a body) to any other content type
+            // Documents the body, and makes routing answer 415 to any other content type
             // before the handler runs.
             .Accepts<PreviewAnalysisRequest>("application/json")
             .ProducesProblem(StatusCodes.Status400BadRequest)
-            .Produces(StatusCodes.Status415UnsupportedMediaType)
+            .ProducesProblem(StatusCodes.Status415UnsupportedMediaType)
             .ProducesProblem(StatusCodes.Status503ServiceUnavailable)
             .ProducesProblem(StatusCodes.Status504GatewayTimeout);
 
@@ -72,12 +72,16 @@ public static partial class AnalysisPreviewEndpoints
         TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid features.", detail: reason);
 
     /// <summary>
-    /// The JSON path and, for missing features, their names. System.Text.Json's own message is not passed on:
-    /// it names internal .NET types. If its wording ever changes, only the names are lost, not the path.
+    /// The JSON path and, for missing features, their names; for an amount also what is wrong with it.
+    /// System.Text.Json's own message is not passed on: it names internal .NET types. If its wording ever
+    /// changes, only the names are lost, not the path.
     /// </summary>
     private static string Describe(JsonException ex)
     {
         var path = ex.Path ?? "$";
+        if (ex is InvalidValueException)
+            return $"The value at {path} cannot be read. {ex.Message}";
+
         return MissingProperties().Match(ex.Message) is { Success: true } missing
             ? $"Required features are missing at {path}: {missing.Groups["names"].Value}."
             : $"The value at {path} is missing or has the wrong type.";

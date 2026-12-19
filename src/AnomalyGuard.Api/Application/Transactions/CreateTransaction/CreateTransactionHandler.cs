@@ -31,6 +31,11 @@ public sealed class CreateTransactionHandler(
     public async Task<CreateTransactionResult> HandleAsync(
         Guid tenantId, CreateTransactionCommand command, CancellationToken cancellationToken)
     {
+        // Left out of the body it arrives as the empty id, which no account has: an incomplete request, not an
+        // unknown account.
+        if (command.AccountId == Guid.Empty)
+            return new CreateTransactionResult.Invalid($"{nameof(Transaction.AccountId)} is required.");
+
         // Registration reads the account's history and then writes a row that depends on it. The
         // transaction and the account lock make that one step per account: concurrent requests for the
         // same account run one after another, each seeing the transactions committed before it.
@@ -43,22 +48,23 @@ public sealed class CreateTransactionHandler(
         if (account.Status != AccountStatus.Active)
             return new CreateTransactionResult.AccountNotActive();
 
-        var occurredAt = command.OccurredAt.ToUniversalTime();
+        var occurredAt = Transaction.AtStoredPrecision(command.OccurredAt.ToUniversalTime());
         // Taken while holding the lock, so ReceivedAt follows the order in which transactions were registered.
         var receivedAt = timeProvider.GetUtcNow();
-
-        var history = await transactions.GetHistoryBeforeAsync(
-            account.Id, occurredAt, command.MerchantId, cancellationToken);
 
         Transaction transaction;
         try
         {
+            // Checked here as well as in Transaction.Create: the history query already sends it to the database.
+            var merchantId = Guard.RequiredText(command.MerchantId, nameof(Transaction.MerchantId));
+            var history = await transactions.GetHistoryBeforeAsync(account.Id, occurredAt, merchantId, cancellationToken);
+
             transaction = Transaction.Create(
                 account.Id,
                 command.ExternalTransactionId,
                 command.Amount,
                 command.Currency,
-                command.MerchantId,
+                merchantId,
                 command.MerchantCategory,
                 occurredAt,
                 receivedAt,

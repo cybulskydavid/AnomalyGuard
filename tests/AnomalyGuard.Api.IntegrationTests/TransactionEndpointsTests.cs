@@ -370,6 +370,39 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Contains("number", amount.GetProperty("type").ToString());
     }
 
+    [Fact]
+    public async Task OpenApi_describes_a_timestamp_as_a_date_time_string()
+    {
+        var document = await factory.CreateClient().GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+
+        var occurredAt = document.GetProperty("components").GetProperty("schemas")
+            .GetProperty("CreateTransactionCommand").GetProperty("properties").GetProperty("occurredAt");
+        Assert.Equal("string", occurredAt.GetProperty("type").GetString());
+        Assert.Equal("date-time", occurredAt.GetProperty("format").GetString());
+    }
+
+    [Fact]
+    public async Task OpenApi_matches_what_the_endpoints_accept_and_answer()
+    {
+        var document = await factory.CreateClient().GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+        var schemas = document.GetProperty("components").GetProperty("schemas");
+
+        var required = schemas.GetProperty("CreateTransactionCommand").GetProperty("required")
+            .EnumerateArray().Select(name => name.GetString()).ToArray();
+        Assert.Contains("occurredAt", required);
+        Assert.DoesNotContain("merchantCategory", required);
+
+        // tests/contracts/analysis-preview.request.json sends its amounts as strings.
+        var previewAmount = schemas.GetProperty("PreviewAnalysisRequest").GetProperty("properties").GetProperty("amount");
+        var median = schemas.GetProperty("ProfileData").GetProperty("properties").GetProperty("medianAmount");
+        foreach (var amount in new[] { previewAmount, median })
+            Assert.Equal(["number", "string"], amount.GetProperty("type").EnumerateArray().Select(type => type.GetString()).Order());
+
+        Assert.Contains(document.GetProperty("paths").EnumerateObject(), path =>
+            path.Name.TrimEnd('/') == "/transactions"
+            && path.Value.GetProperty("post").GetProperty("responses").TryGetProperty("415", out _));
+    }
+
     [Theory]
     [InlineData("123e-2")]
     [InlineData("1.2300e0")]
@@ -423,6 +456,38 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Equal(0, await CountTransactionsAsync(accountId));
     }
 
+    [Theory]
+    [InlineData("externalTransactionId", "ExternalTransactionId")]
+    [InlineData("merchantId", "MerchantId")] // also used in the history query, before the transaction is created
+    [InlineData("merchantCategory", "MerchantCategory")]
+    public async Task Text_with_a_nul_character_is_rejected_instead_of_failing_in_the_database(string field, string name)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!;
+        request[field] = "a\0b";
+
+        var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal($"{name} must not contain a NUL character.", problem.GetProperty("detail").GetString());
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Fact]
+    public async Task Missing_account_id_is_an_invalid_request_and_not_an_unknown_account()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!.AsObject();
+        request.Remove("accountId");
+
+        var response = await factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var problem = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("AccountId is required.", problem.GetProperty("detail").GetString());
+    }
+
     [Fact]
     public async Task Missing_occurred_at_is_rejected()
     {
@@ -433,6 +498,58 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Theory]
+    [InlineData("2026-11-10T12:00:00")] // read in the server's time zone by default
+    [InlineData("2026-11-10T12:00")]
+    [InlineData("2026-11-10T12:00Z")]      // no seconds, and
+    [InlineData("2026-11-10T13:00:00+01")] // no minutes of the offset: not a date-time of RFC 3339
+    [InlineData("2026-11-10")]
+    [InlineData("noon")]
+    public async Task Occurred_at_that_is_not_a_complete_date_time_is_rejected(string occurredAt)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await PostWithOccurredAtAsync(tenantId, accountId, occurredAt);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Theory]
+    [InlineData("2026-11-10T12:00:00Z")]
+    [InlineData("2026-11-10T13:00:00+01:00")]
+    [InlineData("2026-11-10T07:00:00.000-05:00")]
+    public async Task Occurred_at_with_an_offset_is_the_same_moment_everywhere(string occurredAt)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await PostWithOccurredAtAsync(tenantId, accountId, occurredAt);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var stored = await factory.WithDbContextAsync(db => db.Transactions.SingleAsync(t => t.AccountId == accountId));
+        Assert.Equal(Noon, stored.OccurredAt);
+    }
+
+    [Fact]
+    public async Task Last_moment_of_the_calendar_is_not_stored_as_infinity()
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await PostWithOccurredAtAsync(tenantId, accountId, "9999-12-31T23:59:59.9999999Z");
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        Assert.True(await factory.WithDbContextAsync(db => db.Database
+            .SqlQuery<bool>($"SELECT isfinite(occurred_at) AS \"Value\" FROM transactions WHERE account_id = {accountId}")
+            .SingleAsync()));
+    }
+
+    private Task<HttpResponseMessage> PostWithOccurredAtAsync(Guid tenantId, Guid accountId, string occurredAt)
+    {
+        var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!;
+        request["occurredAt"] = occurredAt;
+        return factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", request);
     }
 
     [Fact]

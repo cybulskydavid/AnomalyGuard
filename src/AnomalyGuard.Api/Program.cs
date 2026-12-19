@@ -1,7 +1,9 @@
 using AnomalyGuard.Api.Application;
+using AnomalyGuard.Api.Application.Analyses.PreviewAnalysis;
 using AnomalyGuard.Api.Infrastructure;
 using AnomalyGuard.Api.Infrastructure.Persistence;
 using AnomalyGuard.Api.Infrastructure.Serialization;
+using AnomalyGuard.Api.Presentation;
 using AnomalyGuard.Api.Presentation.Endpoints.Analysis;
 using AnomalyGuard.Api.Presentation.Endpoints.Transactions;
 using AnomalyGuard.Api.Presentation.Events;
@@ -25,17 +27,32 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document,
     // anything. It is a JSON number; "decimal" (not the default "double") says that it is read exactly.
     if (context.JsonTypeInfo.Type == typeof(decimal))
     {
-        schema.Type = JsonSchemaType.Number;
+        // The preview speaks the contract between the services, which writes money as a string.
+        schema.Type = context.JsonPropertyInfo?.DeclaringType is { } owner
+                      && (owner == typeof(PreviewAnalysisRequest) || owner == typeof(PreviewAnalysisRequest.ProfileData))
+            ? JsonSchemaType.Number | JsonSchemaType.String
+            : JsonSchemaType.Number;
         schema.Format = "decimal";
+    }
+
+    // TimestampJsonConverter hides its type in the same way.
+    if (context.JsonTypeInfo.Type == typeof(DateTimeOffset))
+    {
+        schema.Type = JsonSchemaType.String;
+        schema.Format = "date-time";
     }
 
     return Task.CompletedTask;
 }));
-builder.Services.AddProblemDetails();
+builder.Services.AddErrorResponses();
 // The public API keeps money as JSON numbers, but reads them like the contracts do: an amount with more
 // digits than a decimal holds is a 400 instead of being rounded by the default converter. Every decimal
-// in the public API is a money amount.
-builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(MoneyJsonConverter.PublicApi));
+// in the public API is a money amount. A timestamp must carry its offset.
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.Converters.Add(MoneyJsonConverter.PublicApi);
+    options.SerializerOptions.Converters.Add(new TimestampJsonConverter());
+});
 builder.Services.AddApplication();
 builder.Services.AddPersistence();
 builder.Services.AddMessaging();
@@ -43,6 +60,9 @@ builder.Services.AddServiceInvocation();
 builder.Services.AddTracing(builder.Configuration);
 
 var app = builder.Build();
+
+app.UseErrorResponses();
+app.UseJsonContentTypeCheck();
 
 if (app.Environment.IsDevelopment())
 {
