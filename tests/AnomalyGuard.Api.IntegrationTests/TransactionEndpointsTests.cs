@@ -370,6 +370,17 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
         Assert.Contains("number", amount.GetProperty("type").ToString());
     }
 
+    [Fact]
+    public async Task OpenApi_describes_a_timestamp_as_a_date_time_string()
+    {
+        var document = await factory.CreateClient().GetFromJsonAsync<JsonElement>("/openapi/v1.json");
+
+        var occurredAt = document.GetProperty("components").GetProperty("schemas")
+            .GetProperty("CreateTransactionCommand").GetProperty("properties").GetProperty("occurredAt");
+        Assert.Equal("string", occurredAt.GetProperty("type").GetString());
+        Assert.Equal("date-time", occurredAt.GetProperty("format").GetString());
+    }
+
     [Theory]
     [InlineData("123e-2")]
     [InlineData("1.2300e0")]
@@ -451,6 +462,43 @@ public sealed class TransactionEndpointsTests(AnomalyGuardApiFactory factory) : 
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
         Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Theory]
+    [InlineData("2026-11-10T12:00:00")] // read in the server's time zone by default
+    [InlineData("2026-11-10T12:00")]
+    [InlineData("2026-11-10")]
+    [InlineData("noon")]
+    public async Task Occurred_at_without_an_offset_is_rejected(string occurredAt)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await PostWithOccurredAtAsync(tenantId, accountId, occurredAt);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal(0, await CountTransactionsAsync(accountId));
+    }
+
+    [Theory]
+    [InlineData("2026-11-10T12:00:00Z")]
+    [InlineData("2026-11-10T13:00:00+01:00")]
+    [InlineData("2026-11-10T07:00:00.000-05:00")]
+    public async Task Occurred_at_with_an_offset_is_the_same_moment_everywhere(string occurredAt)
+    {
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+
+        var response = await PostWithOccurredAtAsync(tenantId, accountId, occurredAt);
+
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var stored = await factory.WithDbContextAsync(db => db.Transactions.SingleAsync(t => t.AccountId == accountId));
+        Assert.Equal(Noon, stored.OccurredAt);
+    }
+
+    private Task<HttpResponseMessage> PostWithOccurredAtAsync(Guid tenantId, Guid accountId, string occurredAt)
+    {
+        var request = JsonSerializer.SerializeToNode(Request(accountId, Noon))!;
+        request["occurredAt"] = occurredAt;
+        return factory.CreateClientFor(tenantId).PostAsJsonAsync("/transactions", request);
     }
 
     [Fact]

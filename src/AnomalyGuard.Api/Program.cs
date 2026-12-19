@@ -29,13 +29,24 @@ builder.Services.AddOpenApi(options => options.AddDocumentTransformer((document,
         schema.Format = "decimal";
     }
 
+    // TimestampJsonConverter hides its type in the same way.
+    if (context.JsonTypeInfo.Type == typeof(DateTimeOffset))
+    {
+        schema.Type = JsonSchemaType.String;
+        schema.Format = "date-time";
+    }
+
     return Task.CompletedTask;
 }));
 builder.Services.AddProblemDetails();
 // The public API keeps money as JSON numbers, but reads them like the contracts do: an amount with more
 // digits than a decimal holds is a 400 instead of being rounded by the default converter. Every decimal
-// in the public API is a money amount.
-builder.Services.ConfigureHttpJsonOptions(options => options.SerializerOptions.Converters.Add(MoneyJsonConverter.PublicApi));
+// in the public API is a money amount. A timestamp must carry its offset.
+builder.Services.ConfigureHttpJsonOptions(options =>
+{
+    options.SerializerOptions.Converters.Add(MoneyJsonConverter.PublicApi);
+    options.SerializerOptions.Converters.Add(new TimestampJsonConverter());
+});
 builder.Services.AddApplication();
 builder.Services.AddPersistence();
 builder.Services.AddMessaging();
