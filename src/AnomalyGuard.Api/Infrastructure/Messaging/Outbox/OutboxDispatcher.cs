@@ -10,6 +10,7 @@ namespace AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 public sealed class OutboxDispatcher(
     IServiceScopeFactory scopeFactory,
     IOptions<OutboxOptions> options,
+    TimeProvider timeProvider,
     ILogger<OutboxDispatcher> logger) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -44,7 +45,7 @@ public sealed class OutboxDispatcher(
 
             try
             {
-                await Task.Delay(delay, stoppingToken);
+                await Task.Delay(delay, timeProvider, stoppingToken);
             }
             catch (OperationCanceledException)
             {
