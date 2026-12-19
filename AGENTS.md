@@ -35,6 +35,8 @@ Ask one short question with the options and your recommendation. Decide the rest
 
 **Only on request:** pushing, opening or merging a pull request, rewriting pushed history, deleting branches, files that are not yours, or Docker volumes.
 
+A hook (`scripts/agent_guard.py`) blocks commits on `main`, `git push --force` and `docker ... prune`. When it stops you, do not rephrase the command to get past it: follow its advice or ask. In Codex, hooks run only after the human has trusted them with `/hooks`.
+
 ## Code
 
 - The API has four layers in `src/AnomalyGuard.Api`: `Presentation` -> `Application` -> `Domain`, with `Infrastructure` implementing the interfaces in `Application/Abstractions`. `Domain` depends on nothing.

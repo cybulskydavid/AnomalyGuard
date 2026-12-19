@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "guard=\"$CLAUDE_PROJECT_DIR/scripts/agent_guard.py\"; [ -f \"$guard\" ] || exit 0; for python in python3 python; do \"$python\" -c \"\" 2>/dev/null && exec \"$python\" \"$guard\"; done; echo \"agent_guard.py did not run: no Python found\" >&2; exit 1",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

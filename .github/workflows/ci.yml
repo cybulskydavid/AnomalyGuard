@@ -18,8 +18,8 @@ permissions:
   contents: read
 
 jobs:
-  agent-skills:
-    name: Agent skills
+  agent-setup:
+    name: Agent setup
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -29,6 +29,9 @@ jobs:
       # out as a text file by default.
       - name: Compare the copies
         run: diff -r .agents/skills .claude/skills
+
+      - name: Test the command guard
+        run: python3 -m unittest discover tests/agents
 
   build-and-test:
     name: Build and test
