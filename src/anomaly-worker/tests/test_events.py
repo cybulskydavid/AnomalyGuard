@@ -74,7 +74,11 @@ def test_failed_publish_asks_dapr_to_retry(client, publisher, request_message):
             lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency="1.234"),
             id="daily sum with 3 decimal places",
         ),
-        # Contract-valid, but 5x the median overflows Decimal: without the DROP, a 500 on every redelivery.
+        # Beyond the limit of the API the rules are no longer exact, and further on the product overflows.
+        pytest.param(lambda m: m["transaction"].update(amount="10000000000000000.00"), id="amount above the limit"),
+        pytest.param(
+            lambda m: m["behavioralProfile"].update(medianAmount="10000000000000000.00"), id="median above the limit"
+        ),
         pytest.param(
             lambda m: m["behavioralProfile"].update(medianAmount="9" * 1_000_000 + ".00"),
             id="median too large to score",
@@ -86,6 +90,12 @@ def test_message_that_can_never_be_processed_is_dropped(client, publisher, reque
 
     assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "DROP")
     assert publisher.published == []
+
+
+def test_daily_sum_may_exceed_the_limit_of_one_amount(client, request_message):
+    request_message["transactionContext"]["amountSpentTodaySameCurrency"] = "19999999999999999.98"
+
+    assert_delivery(client.post(ROUTE, json=cloud_event(request_message)), "SUCCESS")
 
 
 @pytest.mark.parametrize("body", [b"not json", b"[]", b'{"id": "no data"}'])

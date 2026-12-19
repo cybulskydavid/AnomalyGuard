@@ -79,12 +79,29 @@ def test_rejected_value_is_named_but_not_sent_back(client, field, literal):
     assert problem.keys() == {"type", "loc", "msg"}
 
 
-def test_median_too_large_to_score_is_rejected(client):
-    # Contract-valid, but 5x the median overflows Decimal: a 500 would make Dapr retry the call.
+@pytest.mark.parametrize(
+    ("amount", "median"),
+    [
+        pytest.param("10000000000000000.00", "120.00", id="amount above the limit"),
+        pytest.param("5400.00", "10000000000000000.00", id="median above the limit"),
+        # Exactly 5x the median, but Decimal rounded the product down and the rule fired.
+        pytest.param("5" + "0" * 26 + "10.05", "1" + "0" * 26 + "02.01", id="product rounded"),
+        pytest.param("5400.00", "9" * 1_000_000 + ".00", id="product overflows Decimal"),
+    ],
+)
+def test_amount_beyond_the_limit_of_the_api_is_rejected(client, amount, median):
     request = load_contract("analysis-preview.request.json")
-    request["profile"]["medianAmount"] = "9" * 1_000_000 + ".00"
+    request["amount"], request["profile"]["medianAmount"] = amount, median
 
-    response = client.post(ROUTE, json=request)
+    assert client.post(ROUTE, json=request).status_code == 422
 
-    assert response.status_code == 422
-    assert response.json() == {"detail": "The amounts are too large to be scored."}
+
+def test_rules_are_exact_at_the_largest_amounts(client):
+    request = load_contract("analysis-preview.request.json")
+    request.update(transactionsLast5Minutes=0, transactionsLast24Hours=0, isNewMerchant=False)
+    request["amount"], request["profile"]["medianAmount"] = "9999999999999999.95", "1999999999999999.99"
+
+    assert client.post(ROUTE, json=request).json()["score"] == 0  # exactly 5x the median
+
+    request["amount"] = "9999999999999999.96"
+    assert client.post(ROUTE, json=request).json()["score"] == 1

@@ -43,9 +43,13 @@ def _exact_money(value: object) -> object:
 
 
 Money = Annotated[Decimal, BeforeValidator(_exact_money)]
+# Transaction.MaxAmount in the API; the profile statistics share it. The rules multiply these amounts, and up to
+# this limit Decimal's 28 digits hold every product exactly; beyond it they round the limit of a rule.
+MAX_AMOUNT = Decimal("9999999999999999.99")
 # Every money value has at most two decimal places: payment amounts, sums and profile statistics alike.
-PaymentAmount = Annotated[Money, Field(gt=0, decimal_places=2)]
-NonNegativeAmount = Annotated[Money, Field(ge=0, decimal_places=2)]
+PaymentAmount = Annotated[Money, Field(gt=0, le=MAX_AMOUNT, decimal_places=2)]
+AmountStatistic = Annotated[Money, Field(ge=0, le=MAX_AMOUNT, decimal_places=2)]
+AmountSum = Annotated[Money, Field(ge=0, decimal_places=2)]  # of several payments, so it may exceed the limit
 CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 
 
@@ -62,7 +66,7 @@ class ContextData(Contract):
     transactions_last5_minutes: NonNegativeInt
     transactions_last_hour: NonNegativeInt
     transactions_last24_hours: NonNegativeInt
-    amount_spent_today_same_currency: NonNegativeAmount
+    amount_spent_today_same_currency: AmountSum
     minutes_since_last_transaction: Annotated[float, Field(ge=0)] | None
     is_new_merchant: bool
     calculated_at: datetime
@@ -71,8 +75,8 @@ class ContextData(Contract):
 class ProfileData(Contract):
     profile_id: UUID
     version: Annotated[int, Field(ge=1)]
-    median_amount: NonNegativeAmount
-    average_amount: NonNegativeAmount
+    median_amount: AmountStatistic
+    average_amount: AmountStatistic
     average_daily_transactions: Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
@@ -117,7 +121,7 @@ class TransactionAnalyzedV1(Contract):
 
 
 class PreviewProfile(Contract):
-    median_amount: NonNegativeAmount
+    median_amount: AmountStatistic
     average_daily_transactions: Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
