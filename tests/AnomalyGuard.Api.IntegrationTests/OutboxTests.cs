@@ -170,6 +170,31 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
     }
 
     [Fact]
+    public async Task Retried_message_goes_behind_the_ones_that_were_due_before_it()
+    {
+        await DrainAsync();
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var refused = await RegisterAsync(tenantId, accountId);
+        factory.Publisher.Rejected[refused] = true;
+
+        try
+        {
+            Assert.Equal(new OutboxRound(0, Failed: true), await factory.PublishOutboxAsync());
+            // Younger than the refused message, but due before its retry.
+            var younger = await RegisterAsync(tenantId, accountId);
+            factory.Clock.Advance(TimeSpan.FromSeconds(5));
+
+            // Both are due now. By age the refused one would come first and stop the round before the other.
+            Assert.Equal(new OutboxRound(1, Failed: true), await factory.PublishOutboxAsync());
+            Assert.Equal(1, factory.Publisher.TimesPublished(younger));
+        }
+        finally
+        {
+            factory.Publisher.Rejected.Clear();
+        }
+    }
+
+    [Fact]
     public async Task Shutdown_during_a_round_keeps_the_messages_already_sent_marked_as_sent()
     {
         await DrainAsync();
