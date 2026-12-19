@@ -8,10 +8,10 @@ tests on both sides.
 import re
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 from uuid import UUID
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from pydantic.alias_generators import to_camel
 
 ANALYSIS_REQUESTED_TOPIC = "transaction.analysis-requested.v1"
@@ -25,7 +25,8 @@ class Contract(BaseModel):
 
 # The constraints repeat what the .NET API guarantees for the data it sends (see the domain model).
 # A message that breaks them was not produced by that code, so it is rejected instead of scored.
-NonNegativeInt = Annotated[int, Field(ge=0)]
+# Strict: a count sent as text, as 3.0 or as true is a mistake of the sender, not a number.
+Count = Annotated[int, Field(ge=0, strict=True)]
 
 _DECIMAL_STRING = re.compile(r"-?[0-9]+(\.[0-9]+)?")
 
@@ -53,6 +54,12 @@ AmountSum = Annotated[Money, Field(ge=0, decimal_places=2)]  # of several paymen
 CurrencyCode = Annotated[str, Field(pattern=r"^[A-Z]{3}$")]
 
 
+def _check_windows(*counts: int) -> None:
+    """Takes the counts from the shortest window to the longest: each window contains the ones before it."""
+    if list(counts) != sorted(counts):
+        raise ValueError("a transaction count cannot exceed the count of a longer window")
+
+
 class TransactionData(Contract):
     amount: PaymentAmount
     currency: CurrencyCode
@@ -63,13 +70,18 @@ class TransactionData(Contract):
 
 class ContextData(Contract):
     schema_version: Literal[1]  # the snapshot fields below are version 1; a new version needs new code
-    transactions_last5_minutes: NonNegativeInt
-    transactions_last_hour: NonNegativeInt
-    transactions_last24_hours: NonNegativeInt
+    transactions_last5_minutes: Count
+    transactions_last_hour: Count
+    transactions_last24_hours: Count
     amount_spent_today_same_currency: AmountSum
     minutes_since_last_transaction: Annotated[float, Field(ge=0)] | None
     is_new_merchant: bool
     calculated_at: datetime
+
+    @model_validator(mode="after")
+    def check_windows(self) -> Self:
+        _check_windows(self.transactions_last5_minutes, self.transactions_last_hour, self.transactions_last24_hours)
+        return self
 
 
 class ProfileData(Contract):
@@ -130,10 +142,15 @@ class AnalysisPreviewRequest(Contract):
 
     amount: PaymentAmount
     currency: CurrencyCode
-    transactions_last5_minutes: NonNegativeInt
-    transactions_last24_hours: NonNegativeInt
+    transactions_last5_minutes: Count
+    transactions_last24_hours: Count
     is_new_merchant: bool
     profile: PreviewProfile | None = None  # None: score as a cold start
+
+    @model_validator(mode="after")
+    def check_windows(self) -> Self:
+        _check_windows(self.transactions_last5_minutes, self.transactions_last24_hours)
+        return self
 
 
 class AnalysisPreviewResponse(Contract):

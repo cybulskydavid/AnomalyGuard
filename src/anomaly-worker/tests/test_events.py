@@ -59,6 +59,13 @@ def test_failed_publish_asks_dapr_to_retry(client, publisher, request_message):
         pytest.param(lambda m: m["transaction"].update(amount="1.234"), id="amount with 3 decimal places"),
         pytest.param(lambda m: m["transaction"].update(currency="pln"), id="currency not an ISO code"),
         pytest.param(lambda m: m["transactionContext"].update(transactionsLast5Minutes=-1), id="negative count"),
+        pytest.param(lambda m: m["transactionContext"].update(transactionsLast5Minutes="3"), id="count as text"),
+        pytest.param(
+            lambda m: m["transactionContext"].update(transactionsLastHour=0), id="fewer in an hour than in 5 minutes"
+        ),
+        pytest.param(
+            lambda m: m["transactionContext"].update(transactionsLast24Hours=0), id="fewer in 24 hours than in an hour"
+        ),
         pytest.param(
             lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency="-5.00"), id="negative daily sum"
         ),
