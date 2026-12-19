@@ -133,6 +133,22 @@ public sealed class AnalysisPreviewTests(AnomalyGuardApiFactory factory) : IClas
         Assert.DoesNotContain(nameof(AnomalyGuard), detail);
     }
 
+    [Theory]
+    [InlineData("abc", "must be a plain decimal")]
+    [InlineData("100000000000000000000000000000", "at most 28 digits")]
+    public async Task Unreadable_amount_says_what_is_wrong_with_it(string amount, string expected)
+    {
+        var request = ContractRequest();
+        request["amount"] = amount;
+
+        var response = await PreviewAsync(request);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        var detail = await ProblemDetailAsync(response);
+        Assert.Contains("$.amount", detail);
+        Assert.Contains(expected, detail);
+    }
+
     private static async Task<string> ProblemDetailAsync(HttpResponseMessage response) =>
         (await response.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("detail").GetString()!;
 

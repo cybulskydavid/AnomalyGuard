@@ -43,6 +43,8 @@ public sealed class ErrorResponseTests(AnomalyGuardApiFactory factory) : IClassF
             data.Add(environment, "{", "not valid JSON");
             data.Add(environment, """{"accountId": "nope"}""", "$.accountId");
             data.Add(environment, """{"amount": "abc"}""", "$.amount cannot be read. A money amount must be");
+            // One digit, but 30 without the exponent.
+            data.Add(environment, """{"amount": 1e29}""", "at most 28 digits when written without an exponent");
             data.Add(environment, """{"occurredAt": "2026-11-16T10:00:00"}""", "$.occurredAt cannot be read. A timestamp must be");
         }
         return data;

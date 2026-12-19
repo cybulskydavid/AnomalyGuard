@@ -62,7 +62,8 @@ internal sealed partial class MoneyJsonConverter : JsonConverter<decimal>
                 : "A money amount must be a plain decimal such as \"5400.00\".");
 
         if (!FitsADecimal(number))
-            throw new InvalidValueException($"A money amount can have at most {MaxDigits} digits; more could not be read exactly.");
+            throw new InvalidValueException(
+                $"A money amount can have at most {MaxDigits} digits when written without an exponent; more could not be read exactly.");
 
         return decimal.Parse(text!, NumberStyles.AllowLeadingSign | NumberStyles.AllowDecimalPoint | NumberStyles.AllowExponent,
             CultureInfo.InvariantCulture);

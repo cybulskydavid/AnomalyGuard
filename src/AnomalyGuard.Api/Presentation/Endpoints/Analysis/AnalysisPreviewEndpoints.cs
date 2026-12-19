@@ -72,12 +72,16 @@ public static partial class AnalysisPreviewEndpoints
         TypedResults.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Invalid features.", detail: reason);
 
     /// <summary>
-    /// The JSON path and, for missing features, their names. System.Text.Json's own message is not passed on:
-    /// it names internal .NET types. If its wording ever changes, only the names are lost, not the path.
+    /// The JSON path and, for missing features, their names; for an amount also what is wrong with it.
+    /// System.Text.Json's own message is not passed on: it names internal .NET types. If its wording ever
+    /// changes, only the names are lost, not the path.
     /// </summary>
     private static string Describe(JsonException ex)
     {
         var path = ex.Path ?? "$";
+        if (ex is InvalidValueException)
+            return $"The value at {path} cannot be read. {ex.Message}";
+
         return MissingProperties().Match(ex.Message) is { Success: true } missing
             ? $"Required features are missing at {path}: {missing.Groups["names"].Value}."
             : $"The value at {path} is missing or has the wrong type.";
