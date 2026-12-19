@@ -96,6 +96,22 @@ public sealed class ErrorResponseTests(AnomalyGuardApiFactory factory) : IClassF
         await DetailAsync(await app.CreateClient().PostAsync(route, content), HttpStatusCode.UnsupportedMediaType);
     }
 
+    [Theory]
+    [InlineData("POST", "/transactions", HttpStatusCode.BadRequest)]      // the body, unreadable
+    [InlineData("POST", "/analysis/preview", HttpStatusCode.BadRequest)]
+    [InlineData("GET", "/nope", HttpStatusCode.NotFound)]
+    [InlineData("DELETE", "/transactions", HttpStatusCode.MethodNotAllowed)]
+    public async Task Error_has_the_same_body_for_a_client_that_asks_for_html(string method, string route, HttpStatusCode expected)
+    {
+        using var app = In("Production");
+        using var request = new HttpRequestMessage(new HttpMethod(method), route);
+        request.Headers.Add("Accept", "text/html");
+        if (method == "POST")
+            request.Content = new StringContent("{", Encoding.UTF8, "application/json");
+
+        await DetailAsync(await app.CreateClient().SendAsync(request), expected);
+    }
+
     [Fact]
     public async Task Errors_of_the_routing_have_a_body()
     {
