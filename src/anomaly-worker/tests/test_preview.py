@@ -52,3 +52,14 @@ def test_invalid_preview_request_is_rejected(client, change):
     change(request)
 
     assert client.post(ROUTE, json=request).status_code == 422
+
+
+def test_median_too_large_to_score_is_rejected(client):
+    # Contract-valid, but 5x the median overflows Decimal: a 500 would make Dapr retry the call.
+    request = load_contract("analysis-preview.request.json")
+    request["profile"]["medianAmount"] = "9" * 1_000_000 + ".00"
+
+    response = client.post(ROUTE, json=request)
+
+    assert response.status_code == 422
+    assert response.json() == {"detail": "The amounts are too large to be scored."}
