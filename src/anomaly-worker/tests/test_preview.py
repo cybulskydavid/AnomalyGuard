@@ -39,11 +39,12 @@ def test_preview_stores_and_publishes_nothing(client, publisher):
 @pytest.mark.parametrize(
     "change",
     [
-        pytest.param(lambda r: r.update(amount=-1), id="negative amount"),
+        # Money as strings, as the API sends it: a JSON number is rejected before these constraints apply.
+        pytest.param(lambda r: r.update(amount="-1.00"), id="negative amount"),
         pytest.param(lambda r: r.pop("currency"), id="missing currency"),
         pytest.param(lambda r: r.update(transactionsLast5Minutes=-1), id="negative count"),
-        pytest.param(lambda r: r["profile"].update(medianAmount=-1), id="negative median"),
-        pytest.param(lambda r: r["profile"].update(medianAmount=1.234), id="median with 3 decimal places"),
+        pytest.param(lambda r: r["profile"].update(medianAmount="-1.00"), id="negative median"),
+        pytest.param(lambda r: r["profile"].update(medianAmount="1.234"), id="median with 3 decimal places"),
     ],
 )
 def test_invalid_preview_request_is_rejected(client, change):

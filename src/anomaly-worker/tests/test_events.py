@@ -53,23 +53,31 @@ def test_failed_publish_asks_dapr_to_retry(client, publisher, request_message):
         pytest.param(lambda m: m["transaction"].update(amount="lots"), id="wrong type"),
         # Values the API never sends: scoring them would publish a result built on impossible data.
         pytest.param(lambda m: m["transactionContext"].update(schemaVersion=2), id="unknown context schema"),
-        pytest.param(lambda m: m["transaction"].update(amount=-1), id="negative amount"),
-        pytest.param(lambda m: m["transaction"].update(amount=0), id="zero amount"),
-        pytest.param(lambda m: m["transaction"].update(amount=1.234), id="amount with 3 decimal places"),
+        # Money as strings, as the API sends it: a JSON number is rejected before these constraints apply.
+        pytest.param(lambda m: m["transaction"].update(amount="-1.00"), id="negative amount"),
+        pytest.param(lambda m: m["transaction"].update(amount="0.00"), id="zero amount"),
+        pytest.param(lambda m: m["transaction"].update(amount="1.234"), id="amount with 3 decimal places"),
         pytest.param(lambda m: m["transaction"].update(currency="pln"), id="currency not an ISO code"),
         pytest.param(lambda m: m["transactionContext"].update(transactionsLast5Minutes=-1), id="negative count"),
         pytest.param(
-            lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency=-5), id="negative daily sum"
+            lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency="-5.00"), id="negative daily sum"
         ),
         pytest.param(
             lambda m: m["transactionContext"].update(minutesSinceLastTransaction=-1), id="negative time since last"
         ),
-        pytest.param(lambda m: m["behavioralProfile"].update(medianAmount=-120), id="negative profile median"),
+        pytest.param(lambda m: m["behavioralProfile"].update(medianAmount="-120.00"), id="negative profile median"),
         pytest.param(lambda m: m["behavioralProfile"].update(version=0), id="profile version 0"),
-        pytest.param(lambda m: m["behavioralProfile"].update(medianAmount=120.001), id="median with 3 decimal places"),
         pytest.param(
-            lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency=1.234),
+            lambda m: m["behavioralProfile"].update(medianAmount="120.001"), id="median with 3 decimal places"
+        ),
+        pytest.param(
+            lambda m: m["transactionContext"].update(amountSpentTodaySameCurrency="1.234"),
             id="daily sum with 3 decimal places",
+        ),
+        # Contract-valid, but 5x the median overflows Decimal: without the DROP, a 500 on every redelivery.
+        pytest.param(
+            lambda m: m["behavioralProfile"].update(medianAmount="9" * 1_000_000 + ".00"),
+            id="median too large to score",
         ),
     ],
 )
