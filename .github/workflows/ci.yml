@@ -85,6 +85,11 @@ jobs:
     if: >-
       github.actor != 'dependabot[bot]' &&
       (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    # Runs on main overlap, but their analyses must not: if an older commit reported last, its result would replace
+    # the newer one. So this job waits for the one before it; "max" keeps every waiting job, not only the latest.
+    concurrency:
+      group: sonarqube-${{ github.ref }}
+      queue: max
     steps:
       # The full history lets SonarQube tell new code from old and attribute issues to commits.
       - uses: actions/checkout@v7
