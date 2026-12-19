@@ -6,6 +6,9 @@ using AnomalyGuard.Api.Application.Analyses.Contracts;
 using AnomalyGuard.Api.Infrastructure.Messaging.Outbox;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 
 namespace AnomalyGuard.Api.IntegrationTests;
 
@@ -289,5 +292,161 @@ public sealed class OutboxTests(AnomalyGuardApiFactory factory) : IClassFixture<
         while (factory.Publisher.TimesPublished(transactionId) == 0 && DateTime.UtcNow < deadline)
             await Task.Delay(50);
         Assert.Equal(1, factory.Publisher.TimesPublished(transactionId));
+    }
+
+    /// <summary>The pause a test expects of the dispatcher: short, but far longer than going on at once takes.</summary>
+    private static readonly TimeSpan ExpectedPause = TimeSpan.FromMilliseconds(500);
+
+    /// <summary>For the pauses a test does not expect: a dispatcher taking one of these never gets to its next round.</summary>
+    private static readonly TimeSpan WrongPause = TimeSpan.FromHours(1);
+
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>Gives the dispatcher its scopes, one per round, and measures the pause between the first two rounds.</summary>
+    private sealed class RoundObserver(IServiceScopeFactory inner) : IServiceScopeFactory
+    {
+        private readonly TaskCompletionSource<long> _firstRoundEnded = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly TaskCompletionSource<TimeSpan> _firstPause = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task FirstRoundEnded => _firstRoundEnded.Task;
+
+        /// <summary>The time from the end of the first round to the start of the second.</summary>
+        public Task<TimeSpan> FirstPause => _firstPause.Task;
+
+        public IServiceScope CreateScope()
+        {
+            if (_firstRoundEnded.Task.IsCompleted)
+                _firstPause.TrySetResult(Stopwatch.GetElapsedTime(_firstRoundEnded.Task.Result));
+            return new Round(inner.CreateScope(), this);
+        }
+
+        private sealed class Round(IServiceScope scope, RoundObserver observer) : IServiceScope
+        {
+            public IServiceProvider ServiceProvider => scope.ServiceProvider;
+
+            public void Dispose()
+            {
+                scope.Dispose();
+                observer._firstRoundEnded.TrySetResult(Stopwatch.GetTimestamp());
+            }
+        }
+    }
+
+    private RoundObserver ObserveRounds() => new(factory.Services.GetRequiredService<IServiceScopeFactory>());
+
+    private static OutboxDispatcher CreateDispatcher(
+        IServiceScopeFactory scopeFactory, TimeSpan pollingInterval, TimeSpan retryDelay, int batchSize = 20) =>
+        new(scopeFactory,
+            Options.Create(new OutboxOptions { PollingInterval = pollingInterval, RetryDelay = retryDelay, BatchSize = batchSize }),
+            NullLogger<OutboxDispatcher>.Instance);
+
+    /// <summary>
+    /// Only a lower limit, so a slow machine cannot break it, and half the pause, so the timer's resolution
+    /// cannot either. A dispatcher that does not pause at all starts its next round in under a millisecond.
+    /// </summary>
+    private static void AssertPaused(TimeSpan pause) => Assert.True(pause >= ExpectedPause / 2, $"The dispatcher paused for only {pause}.");
+
+    [Fact]
+    public async Task Dispatcher_pauses_for_the_polling_interval_when_there_is_nothing_to_send()
+    {
+        await DrainAsync();
+        var rounds = ObserveRounds();
+        using var dispatcher = CreateDispatcher(rounds, pollingInterval: ExpectedPause, retryDelay: WrongPause);
+
+        await dispatcher.StartAsync(CancellationToken.None);
+        var pause = await rounds.FirstPause.WaitAsync(Timeout);
+        await dispatcher.StopAsync(CancellationToken.None);
+
+        AssertPaused(pause);
+    }
+
+    [Fact]
+    public async Task Dispatcher_pauses_for_the_retry_delay_after_a_failed_publish()
+    {
+        await DrainAsync();
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var transactionId = await RegisterAsync(tenantId, accountId);
+        var rounds = ObserveRounds();
+        using var dispatcher = CreateDispatcher(rounds, pollingInterval: WrongPause, retryDelay: ExpectedPause);
+
+        factory.Publisher.Failing = true;
+        try
+        {
+            await dispatcher.StartAsync(CancellationToken.None);
+            AssertPaused(await rounds.FirstPause.WaitAsync(Timeout));
+        }
+        finally
+        {
+            await dispatcher.StopAsync(CancellationToken.None);
+            factory.Publisher.Failing = false;
+        }
+
+        Assert.Equal(1, (await OutboxRowAsync(transactionId)).FailedAttempts); // the first round did fail
+    }
+
+    [Fact]
+    public async Task Dispatcher_survives_a_database_error_and_tries_again_after_the_retry_delay()
+    {
+        await DrainAsync();
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        var transactionId = await RegisterAsync(tenantId, accountId);
+        var published = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        factory.Publisher.AfterPublish = _ => published.TrySetResult();
+        var rounds = ObserveRounds();
+        using var dispatcher = CreateDispatcher(rounds, pollingInterval: WrongPause, retryDelay: ExpectedPause);
+
+        // Without its table every round fails with a PostgresException.
+        await factory.WithDbContextAsync(db => db.Database.ExecuteSqlAsync($"ALTER TABLE outbox_messages RENAME TO outbox_messages_away"));
+        try
+        {
+            await dispatcher.StartAsync(CancellationToken.None);
+            await rounds.FirstRoundEnded.WaitAsync(Timeout);
+        }
+        finally
+        {
+            await factory.WithDbContextAsync(db => db.Database.ExecuteSqlAsync($"ALTER TABLE outbox_messages_away RENAME TO outbox_messages"));
+        }
+
+        try
+        {
+            AssertPaused(await rounds.FirstPause.WaitAsync(Timeout));
+            await published.Task.WaitAsync(Timeout); // the database is back, and so is the dispatcher
+        }
+        finally
+        {
+            await dispatcher.StopAsync(CancellationToken.None);
+            factory.Publisher.AfterPublish = null;
+        }
+
+        Assert.Equal(1, factory.Publisher.TimesPublished(transactionId));
+    }
+
+    [Fact]
+    public async Task Dispatcher_sends_a_backlog_batch_after_batch_without_pausing()
+    {
+        await DrainAsync();
+        var (tenantId, accountId) = await factory.CreateTenantWithAccountAsync();
+        for (var i = 0; i < 3; i++)
+            await RegisterAsync(tenantId, accountId);
+        var allPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var sent = 0;
+        factory.Publisher.AfterPublish = _ =>
+        {
+            if (++sent == 3)
+                allPublished.TrySetResult();
+        };
+        // Any pause after a full batch lasts an hour, so the backlog only goes out in time without one.
+        using var dispatcher = CreateDispatcher(ObserveRounds(), pollingInterval: WrongPause, retryDelay: WrongPause, batchSize: 1);
+
+        try
+        {
+            await dispatcher.StartAsync(CancellationToken.None);
+            await allPublished.Task.WaitAsync(Timeout);
+        }
+        finally
+        {
+            await dispatcher.StopAsync(CancellationToken.None);
+            factory.Publisher.AfterPublish = null;
+        }
     }
 }
