@@ -4,6 +4,7 @@ Only what depends on the environment is configurable. The scoring thresholds are
 `rules-v0`, so changing them means a new model version, not a new setting.
 """
 
+import math
 import os
 from dataclasses import dataclass
 
@@ -38,5 +39,8 @@ class Settings:
             raise ValueError(f"DAPR_HTTP_ENDPOINT must be an http(s) URL, got {self.dapr_http_endpoint!r}")
         if not self.pubsub_name.strip():
             raise ValueError("PUBSUB_NAME must not be empty")
-        if self.publish_timeout_seconds <= 0:
-            raise ValueError("PUBLISH_TIMEOUT_SECONDS must be positive")
+        # float() also reads "nan" and "inf", and nan <= 0 is False.
+        if not math.isfinite(self.publish_timeout_seconds) or self.publish_timeout_seconds <= 0:
+            raise ValueError(
+                f"PUBLISH_TIMEOUT_SECONDS must be a finite positive number, got {self.publish_timeout_seconds!r}"
+            )
